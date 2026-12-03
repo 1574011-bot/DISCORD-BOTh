@@ -7,7 +7,7 @@
 # ║                                                                  ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
-"""UND theme — one red colour for every embed in the bot."""
+"""Akatsuki theme — one red colour for every embed in the bot."""
 
 import discord
 

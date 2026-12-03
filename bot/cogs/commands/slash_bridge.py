@@ -80,7 +80,7 @@ class SlashBridge(commands.Cog):
 
     @app_commands.command(
         name="cmd",
-        description="Run any UND command from slash — same as using the prefix (e.g. /cmd ban @user spam)",
+        description="Run any Akatsuki command from slash — same as using the prefix (e.g. /cmd ban @user spam)",
     )
     @app_commands.describe(
         name="Command name — start typing to search every command",

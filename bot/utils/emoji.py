@@ -10,7 +10,7 @@
 import re
 
 """
-Centralized emoji module for the UND bot.
+Centralized emoji module for the Akatsuki bot.
 All emoji definitions are stored here for easy management and consistency.
 """
 

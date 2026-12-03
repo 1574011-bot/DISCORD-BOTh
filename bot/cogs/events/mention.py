@@ -83,7 +83,7 @@ class MentionSelectView(LayoutView):
         elif selected == "Links":
             content = (
                 f"**[Invite {BotName}](https://discord.com/oauth2/authorize?client_id=1570963159450128604)**\n"
-                "**[Join Support Server](https://discord.gg/und)**"
+                "**[Join Support Server](https://discord.gg/Q2tB8xHuTD)**"
             )
 
         new_container = Container(

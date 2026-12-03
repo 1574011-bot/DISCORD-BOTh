@@ -32,10 +32,10 @@ from utils import client_store as store
 DB_PATH = "db/clients.db"
 MAX_PER_PAGE = 20          # 4 rows x 5 buttons, pagination lives in row 5
 DEFAULT_COLOR = 0xFF0000
-DEFAULT_TITLE = "<:red_button:1571192692040532008> UND Client Delivery"
+DEFAULT_TITLE = "<:red_button:1571192692040532008> Akatsuki Client Delivery"
 DEFAULT_DESCRIPTION = "Choose your client below — the file is sent privately to **you only**."
 DEFAULT_DISCLAIMER = (
-    "UND doesn't host, endorse or distribute any client. Files are provided by the server "
+    "Akatsuki doesn't host, endorse or distribute any client. Files are provided by the server "
     "staff **for educational purposes only** and are not affiliated with Mojang or Microsoft. "
     "Using cheat clients on other servers may break their rules — use on **BONBON SMP** at your own risk."
 )
@@ -372,7 +372,7 @@ class ClientHub(commands.Cog, name="clients"):
             embed.set_image(url=config["banner_url"])
         if config["thumbnail_url"]:
             embed.set_thumbnail(url=config["thumbnail_url"])
-        embed.set_footer(text="<:warning:1571192881098789074> Educational purposes only — UND doesn't endorse any client.")
+        embed.set_footer(text="<:warning:1571192881098789074> Educational purposes only — Akatsuki doesn't endorse any client.")
         return embed
 
     async def panel_view(self, guild_id: int, page: int = 0) -> PanelView:
@@ -494,7 +494,7 @@ class ClientHub(commands.Cog, name="clients"):
         if parts_count > 1:
             embed.add_field(name="<:zmodule:1571192871158288384> Parts", value=f"`{parts_count}`", inline=True)
         embed.add_field(name="<:lock:1571192761170788475> SHA-256", value=f"`{sha[:32]}…`", inline=True)
-        embed.set_footer(text=f"UND • sent privately to {interaction.user}"[:2048])
+        embed.set_footer(text=f"Akatsuki • sent privately to {interaction.user}"[:2048])
 
         temp_dir = None
         try:

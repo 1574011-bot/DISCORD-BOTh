@@ -264,10 +264,10 @@ class zyrox(commands.AutoShardedBot):
         guild_count = len(self.guilds)
 
         self.status_list = [
-            (discord.ActivityType.playing, f"{prefix}help | Security in your Server"),
-            (discord.ActivityType.watching, f"{user_count} users"),
+            (discord.ActivityType.playing, f"{prefix}help | {BotName} Clan"),
+            (discord.ActivityType.watching, f"{user_count} shinobi"),
             (discord.ActivityType.watching, f"{guild_count} servers"),
-            (discord.ActivityType.listening, "Killing Nukers"),
+            (discord.ActivityType.listening, "Akatsuki · Itachi"),
             (discord.ActivityType.playing, f"Protector {BotName}"),
         ]
 

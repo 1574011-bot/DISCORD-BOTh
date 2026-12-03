@@ -293,7 +293,7 @@ def _home_embed(author, prefix, total_commands):
               f" {ZCIRCLE} `»` Birthday {NEW}\n"
               f" {ZCIRCLE_ALT1} `»` Customrole\n")
 
-    embed.set_footer(text=f"Requested By {author} | [Support](https://discord.gg/und)")
+    embed.set_footer(text=f"Requested By {author} | [Support](https://discord.gg/Q2tB8xHuTD)")
     return embed
 
 

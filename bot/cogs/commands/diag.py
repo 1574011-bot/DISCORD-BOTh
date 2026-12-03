@@ -84,7 +84,7 @@ class Diagnostics(commands.Cog):
         )
         folders = "\n".join(_dir_state(name) for name in storage.RUNTIME_DIRS)
 
-        embed = discord.Embed(title="🩺 UND diagnostics", color=0xFF0000)
+        embed = discord.Embed(title="🩺 Akatsuki diagnostics", color=0xFF0000)
         embed.add_field(name="Build", value=build, inline=False)
         embed.add_field(name="Persistent storage", value=storage_line, inline=False)
         embed.add_field(name="Folders", value=folders[:1024], inline=False)

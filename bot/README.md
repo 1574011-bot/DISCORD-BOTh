@@ -9,7 +9,7 @@
  ╚═════╝ ╚═╝  ╚═══╝╚═════╝
 ```
 
-<h3>UND Bot — Python Discord Bot + FastAPI Backend</h3>
+<h3>Akatsuki Bot — Python Discord Bot + FastAPI Backend</h3>
 
 <a href="https://nexiohost.in"><img src="https://img.shields.io/badge/⭐%20PREMIUM%20HOSTING-NexioHost-FFD700?style=for-the-badge&labelColor=1a1a2e&color=FFD700&logoColor=FFD700"/></a>
 
@@ -20,7 +20,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-red?style=for-the-badge"/></a>
 </p>
 <p>
-  <a href="https://discord.gg/und"><img src="https://img.shields.io/badge/Discord-Join_Server-5865F2?style=for-the-badge&logo=discord&logoColor=white"/></a>
+  <a href="https://discord.gg/Q2tB8xHuTD"><img src="https://img.shields.io/badge/Discord-Join_Server-5865F2?style=for-the-badge&logo=discord&logoColor=white"/></a>
   <a href="https://youtube.com/@Kurapika"><img src="https://img.shields.io/badge/YouTube-Kurapika-FF0000?style=for-the-badge&logo=youtube&logoColor=white"/></a>
   <a href="https://github.com/Kurapika"><img src="https://img.shields.io/badge/GitHub-Kurapika-181717?style=for-the-badge&logo=github&logoColor=white"/></a>
 </p>
@@ -178,7 +178,7 @@ Create a `.env` file (copy from `.env.example`):
 ```env
 # ── Core ──────────────────────────────────────────────────────────
 TOKEN              = your_discord_bot_token
-brand_name         = 'UND'
+brand_name         = 'Akatsuki'
 
 # ── Owner IDs (comma-separated — no code changes needed) ──────────
 OWNER_IDS          = 1462466148770648189
@@ -327,10 +327,10 @@ python UND.py
 
 *Built for protection. Designed for style.*
 
-<a href="https://discord.gg/und"><img src="https://discord.com/api/guilds/1301573144817045524/widget.png?style=banner2" alt="UND Development Discord Server" width="480"/></a>
+<a href="https://discord.gg/Q2tB8xHuTD"><img src="https://discord.com/api/guilds/1301573144817045524/widget.png?style=banner2" alt="Akatsuki Clan Discord Server" width="480"/></a>
 
 <p>
-  <a href="https://discord.gg/und"><img src="https://img.shields.io/badge/Discord-Join_Server-5865F2?style=for-the-badge&logo=discord&logoColor=white"/></a>
+  <a href="https://discord.gg/Q2tB8xHuTD"><img src="https://img.shields.io/badge/Discord-Join_Server-5865F2?style=for-the-badge&logo=discord&logoColor=white"/></a>
   <a href="https://youtube.com/@Kurapika"><img src="https://img.shields.io/badge/YouTube-Kurapika-FF0000?style=for-the-badge&logo=youtube&logoColor=white"/></a>
   <a href="https://github.com/Kurapika"><img src="https://img.shields.io/badge/GitHub-Kurapika-181717?style=for-the-badge&logo=github&logoColor=white"/></a>
   <a href="https://nexiohost.in"><img src="https://img.shields.io/badge/⭐%20PREMIUM%20HOSTING-NexioHost-FFD700?style=for-the-badge&labelColor=1a1a2e&color=FFD700&logoColor=FFD700"/></a>

@@ -27,7 +27,7 @@ class SlashHelp(commands.Cog, name="slashhelp"):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="help", description="Show every UND command, grouped by category")
+    @app_commands.command(name="help", description="Show every Akatsuki command, grouped by category")
     @app_commands.describe(category="Optional category name to jump straight to it")
     async def help_cmd(self, interaction: discord.Interaction, category: str | None = None):
         prefix = ">"

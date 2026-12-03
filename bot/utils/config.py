@@ -14,12 +14,12 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
 
 TOKEN      = os.environ.get("TOKEN")
-BRAND_NAME = os.environ.get("BRAND_NAME", "UND")
+BRAND_NAME = os.environ.get("BRAND_NAME", "Akatsuki")
 NAME       = BRAND_NAME
 BotName    = BRAND_NAME
 
-server     = "https://discord.gg/und"
-serverLink = "https://discord.gg/und"
+server     = "https://discord.gg/Q2tB8xHuTD"
+serverLink = "https://discord.gg/Q2tB8xHuTD"
 ch         = ""
 
 CMD_WEBHOOK_URL = os.getenv("CMD_WEBHOOK_URL")

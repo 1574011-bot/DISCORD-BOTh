@@ -95,13 +95,20 @@ async def _init_db() -> None:
                 welcome_channel_id INTEGER,
                 verified_role_id INTEGER,
                 verify_message_id INTEGER,
-                ticket_message_id INTEGER
+                ticket_message_id INTEGER,
+                verify_channel_id INTEGER,
+                ticket_channel_id INTEGER
             )
             """
         )
         async with db.execute("PRAGMA table_info(akatsuki_config)") as cursor:
             columns = {row[1] for row in await cursor.fetchall()}
-        for column in ("verify_message_id", "ticket_message_id"):
+        for column in (
+            "verify_message_id",
+            "ticket_message_id",
+            "verify_channel_id",
+            "ticket_channel_id",
+        ):
             if column not in columns:
                 await db.execute(f"ALTER TABLE akatsuki_config ADD COLUMN {column} INTEGER")
         await db.commit()
@@ -113,7 +120,8 @@ async def _get_config(guild_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT welcome_channel_id, verified_role_id, verify_message_id, "
-            "ticket_message_id FROM akatsuki_config WHERE guild_id = ?",
+            "ticket_message_id, verify_channel_id, ticket_channel_id "
+            "FROM akatsuki_config WHERE guild_id = ?",
             (guild_id,),
         ) as cursor:
             row = await cursor.fetchone()
@@ -123,12 +131,16 @@ async def _get_config(guild_id: int) -> dict:
             "verified_role_id": None,
             "verify_message_id": None,
             "ticket_message_id": None,
+            "verify_channel_id": None,
+            "ticket_channel_id": None,
         }
     return {
         "welcome_channel_id": row[0],
         "verified_role_id": row[1],
         "verify_message_id": row[2],
         "ticket_message_id": row[3],
+        "verify_channel_id": row[4],
+        "ticket_channel_id": row[5],
     }
 
 
@@ -185,10 +197,15 @@ def _first_writable(guild: discord.Guild) -> discord.TextChannel | None:
     return None
 
 
+RULES_HINTS = ("rules", "regle", "règle", "reglement", "règlement", "verify", "accept")
+WELCOME_HINTS = ("welcome", "bienvenue", "👋")
+
+
 def _panel_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    """Where the I accept panel goes: the rules channel first, never #welcome."""
     return (
         _channel_from_env(guild, "AKATSUKI_PANEL_CHANNEL_ID")
-        or _find_channel(guild, ("rules", "verify", "welcome"))
+        or _find_channel(guild, RULES_HINTS)
         or guild.system_channel
         or _first_writable(guild)
     )
@@ -197,7 +214,7 @@ def _panel_channel(guild: discord.Guild) -> discord.TextChannel | None:
 def _welcome_channel(guild: discord.Guild) -> discord.TextChannel | None:
     return (
         _channel_from_env(guild, "AKATSUKI_WELCOME_CHANNEL_ID")
-        or _find_channel(guild, ("welcome", "👋"))
+        or _find_channel(guild, WELCOME_HINTS)
         or guild.system_channel
     )
 
@@ -483,6 +500,51 @@ class Akatsuki(commands.Cog):
             except aiosqlite.Error:
                 await db.rollback()
 
+    async def _apply_gate(
+        self,
+        guild: discord.Guild,
+        verified: discord.Role | None,
+        keep_visible: list[discord.abc.GuildChannel | None],
+    ) -> tuple[int, int, int]:
+        """Hide every channel from @everyone until the member accepts the rules.
+
+        The rules/welcome area stays readable for everyone (no sending), every
+        other category opens only for ✅ Verified and the staff roles. Staff
+        categories keep their own permissions.
+        """
+        everyone = guild.default_role
+        staff = _staff_roles(guild)
+        keep_ids = {channel.id for channel in keep_visible if channel is not None}
+        for channel in keep_visible:
+            if channel is not None and channel.category_id:
+                keep_ids.add(channel.category_id)
+
+        targets: list[discord.abc.GuildChannel] = list(guild.categories)
+        targets += [channel for channel in guild.channels if channel.category is None]
+
+        locked = kept = failed = 0
+        for target in targets:
+            name = getattr(target, "name", "").lower()
+            if any(hint in name for hint in ("staff", "logs")):
+                continue
+            try:
+                if target.id in keep_ids:
+                    await target.set_permissions(
+                        everyone, view_channel=True, send_messages=False
+                    )
+                    kept += 1
+                else:
+                    await target.set_permissions(everyone, view_channel=False)
+                    locked += 1
+                if verified is not None:
+                    await target.set_permissions(verified, view_channel=True)
+                for role in staff:
+                    await target.set_permissions(role, view_channel=True)
+            except (discord.Forbidden, discord.HTTPException):
+                failed += 1
+
+        return locked, kept, failed
+
     # ── commands ──────────────────────────────────────────────────────────
 
     @commands.hybrid_group(
@@ -525,9 +587,15 @@ class Akatsuki(commands.Cog):
 
         await self._map_rank_roles(guild, rank_roles)
 
+        verified = clan_roles.get("✅ Verified")
+        locked = kept = failed = 0
+        if verified is not None:
+            locked, kept, failed = await self._apply_gate(
+                guild, verified, [verify_channel, welcome_channel or verify_channel]
+            )
+
         config = await _get_config(guild.id)
         updates: dict[str, int] = {}
-        verified = clan_roles.get("✅ Verified")
         if verified:
             updates["verified_role_id"] = verified.id
         if welcome_channel:
@@ -535,12 +603,30 @@ class Akatsuki(commands.Cog):
         if updates:
             await _set_config(guild.id, **updates)
 
-        if force_panels or not config["verify_message_id"]:
+        # Re-post when the panel is missing *or* it sits in the wrong channel
+        # (e.g. it was posted in #welcome before the rules channel existed).
+        if (
+            force_panels
+            or not config["verify_message_id"]
+            or config["verify_channel_id"] != verify_channel.id
+        ):
             message = await verify_channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
-            await _set_config(guild.id, verify_message_id=message.id)
-        if force_panels or not config["ticket_message_id"]:
+            await _set_config(
+                guild.id,
+                verify_message_id=message.id,
+                verify_channel_id=verify_channel.id,
+            )
+        if (
+            force_panels
+            or not config["ticket_message_id"]
+            or config["ticket_channel_id"] != ticket_channel.id
+        ):
             message = await ticket_channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
-            await _set_config(guild.id, ticket_message_id=message.id)
+            await _set_config(
+                guild.id,
+                ticket_message_id=message.id,
+                ticket_channel_id=ticket_channel.id,
+            )
 
         summary = discord.Embed(
             title=f"🩸 {BRAND_NAME} — setup complete",
@@ -561,6 +647,15 @@ class Akatsuki(commands.Cog):
             summary.add_field(
                 name="Welcome",
                 value=f"New members are greeted in {welcome_channel.mention}.",
+                inline=False,
+            )
+        if verified is not None:
+            summary.add_field(
+                name="Access gate",
+                value=(
+                    f"🔒 {locked} channel(s) locked · 👁 {kept} readable before verification"
+                    + (f" · ⚠ {failed} failed" if failed else "")
+                ),
                 inline=False,
             )
         if created:
@@ -770,7 +865,9 @@ class Akatsuki(commands.Cog):
     async def verifypanel(self, ctx: commands.Context, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
         message = await channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
-        await _set_config(ctx.guild.id, verify_message_id=message.id)
+        await _set_config(
+            ctx.guild.id, verify_message_id=message.id, verify_channel_id=channel.id
+        )
         await ctx.send(f"{TICK} Verification panel posted in {channel.mention}.")
 
     @akatsuki.command(name="ticketpanel", description="Post the ticket panel again")
@@ -778,8 +875,33 @@ class Akatsuki(commands.Cog):
     async def ticketpanel(self, ctx: commands.Context, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
         message = await channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
-        await _set_config(ctx.guild.id, ticket_message_id=message.id)
+        await _set_config(
+            ctx.guild.id, ticket_message_id=message.id, ticket_channel_id=channel.id
+        )
         await ctx.send(f"{TICK} Ticket panel posted in {channel.mention}.")
+
+    @akatsuki.command(name="gate", description="Hide every channel until a member accepts the rules")
+    @commands.has_permissions(administrator=True)
+    async def gate(self, ctx: commands.Context):
+        guild = ctx.guild
+        config = await _get_config(guild.id)
+        verified = await _resolve_verified_role(guild, config["verified_role_id"])
+        if verified is None:
+            return await ctx.send(
+                f"{CROSS} Run `>akatsuki setup` first — there is no ✅ Verified role yet."
+            )
+
+        rules = _find_channel(guild, RULES_HINTS) or _panel_channel(guild)
+        welcome = _welcome_channel(guild)
+        locked, kept, failed = await self._apply_gate(guild, verified, [rules, welcome])
+
+        text = (
+            f"{TICK} Gate applied — 🔒 **{locked}** channel(s) locked, "
+            f"👁 **{kept}** readable before verification."
+        )
+        if failed:
+            text += f"\n{CROSS} **{failed}** channel(s) could not be changed (missing permission)."
+        await ctx.send(text)
 
     @akatsuki.command(name="welcome", description="Set (or clear) the welcome channel")
     @commands.has_permissions(administrator=True)

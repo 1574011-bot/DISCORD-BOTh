@@ -284,6 +284,14 @@ class zyrox(commands.AutoShardedBot):
                 name="Akatsuki · Itachi",
             ),
             discord.Activity(
+                type=discord.ActivityType.listening,
+                name="Akatsuki Theme — Yasuharu Takanashi",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.listening,
+                name="Girei (Pain's Theme) — Yasuharu Takanashi",
+            ),
+            discord.Activity(
                 type=discord.ActivityType.playing,
                 name=f"{command_count} commands · {prefix}help",
             ),
@@ -296,11 +304,6 @@ class zyrox(commands.AutoShardedBot):
                 name="Genin → Chūnin → Jōnin → Kage",
             ),
             discord.Activity(
-                type=discord.ActivityType.custom,
-                name="",
-                state=f"{BotName} Clan · {invite}",
-            ),
-            discord.Activity(
                 type=discord.ActivityType.playing,
                 name=f"Protector {BotName} · security online",
             ),
@@ -311,11 +314,24 @@ class zyrox(commands.AutoShardedBot):
         # Advance before sending so one rejected activity cannot block the
         # rotation on the same entry forever.
         self.status_index += 1
+
+        # A bot cannot build the Spotify card itself (a presence has no assets,
+        # cover art or buttons), but it can stack several activities at once: the
+        # profile then shows the playing card plus the invite custom status.
+        custom = discord.Activity(
+            type=discord.ActivityType.custom,
+            name="",
+            state=f"{BotName} Clan · {invite}",
+        )
         try:
-            await self.change_presence(activity=current)
+            await self.change_presence(activities=[current, custom])
         except (discord.HTTPException, ConnectionError, asyncio.TimeoutError, ValueError):
-            # Gateway is reconnecting — try again on the next tick instead of spamming.
-            return
+            # Some gateways reject multi-activity presences — fall back to one.
+            try:
+                await self.change_presence(activity=current)
+            except (discord.HTTPException, ConnectionError, asyncio.TimeoutError):
+                # Gateway is reconnecting — try again on the next tick.
+                return
 
     async def send_raw(self, channel_id: int, content: str, **kwargs) -> typing.Optional[discord.Message]:
         await self.http.send_message(channel_id, content, **kwargs)

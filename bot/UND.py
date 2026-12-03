@@ -182,25 +182,70 @@ async def on_command_completion(context: commands.Context) -> None:
 
 
 # --- Utility Commands ---
-@client.command(name='spotify')
-async def spotify(ctx: Context, user: discord.Member = None):
-    """Shows what a user is listening to on Spotify."""
-    user = user or ctx.author
-    spotify_activity = next((activity for activity in user.activities if isinstance(activity, Spotify)), None)
+def _clock(seconds: float) -> str:
+    minutes, seconds = divmod(max(0, int(seconds)), 60)
+    return f"{minutes:02d}:{seconds:02d}"
 
-    if not spotify_activity:
-        return await ctx.send(f"{user.name} is not listening to Spotify.")
-    
-    embed = discord.Embed(
-        title=f"{user.name}'s Spotify",
-        description=f"**Listening to:** {spotify_activity.title}",
-        color=0xFF0000 # Spotify Green
+
+@client.command(name='spotify', aliases=['sp', 'nowplaying'])
+async def spotify(ctx: Context, user: discord.Member = None):
+    """Shows what a member is listening to on Spotify, as a now-playing card."""
+    user = user or ctx.author
+    activity = next(
+        (item for item in getattr(user, "activities", []) if isinstance(item, Spotify)), None
     )
-    embed.set_thumbnail(url=spotify_activity.album_cover_url)
-    embed.add_field(name="Artist", value=spotify_activity.artist)
-    embed.add_field(name="Album", value=spotify_activity.album)
-    embed.set_footer(text=f"Song started at {spotify_activity.created_at.strftime('%H:%M')}")
-    await ctx.send(embed=embed)
+
+    if not activity:
+        return await ctx.send(
+            embed=discord.Embed(
+                description=(
+                    f"**{user.display_name}** is not listening to Spotify right now.\n"
+                    "They must have Spotify connected and **Display Spotify as your status** enabled."
+                ),
+                color=0xFF0000,
+            )
+        )
+
+    # Spotify episodes expose the episode name in `album` and leave `title` empty.
+    title = activity.title or activity.album or "Unknown track"
+    artists = ", ".join(activity.artists) or "Unknown artist"
+
+    total = elapsed = None
+    if activity.start and activity.end:
+        total = max(0, int((activity.end - activity.start).total_seconds()))
+        elapsed = min(total, max(0, int((discord.utils.utcnow() - activity.start).total_seconds())))
+
+    lines = [f"**{title}**", f"by **{artists}**"]
+    if elapsed is not None and total:
+        length = 16
+        filled = min(length, round(length * elapsed / total)) if total else 0
+        bar = "█" * filled + "░" * (length - filled)
+        lines.append(f"`{_clock(elapsed)}` {bar} `{_clock(total)}`")
+    if activity.album and activity.album != title:
+        lines.append(f"💿 {activity.album}")
+
+    embed = discord.Embed(
+        title=f"🎧 {user.display_name} is listening to",
+        description="\n".join(lines),
+        color=0xFF0000,
+    )
+    if activity.album_cover_url:
+        embed.set_thumbnail(url=activity.album_cover_url)
+    embed.set_footer(text="Spotify · now playing", icon_url=user.display_avatar.url)
+
+    view = None
+    if activity.track_url:
+        view = discord.ui.View()
+        view.add_item(
+            discord.ui.Button(
+                label="Play on Spotify",
+                emoji="▶️",
+                style=discord.ButtonStyle.link,
+                url=activity.track_url,
+            )
+        )
+
+    await ctx.send(embed=embed, view=view)
 
 
 @client.command(name='makeinvite', aliases=['createinvite', 'makeinv'])

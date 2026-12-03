@@ -771,6 +771,52 @@ class Akatsuki(commands.Cog):
         await _set_config(guild.id, banner_url=url)
         return url
 
+    async def _post_panel(
+        self,
+        guild: discord.Guild,
+        channel: discord.TextChannel,
+        embed: discord.Embed,
+        view: discord.ui.View,
+        message_field: str,
+        channel_field: str,
+        force: bool = False,
+    ) -> tuple[str, str | None]:
+        """Post a panel, replacing it when it was deleted, moved or redesigned."""
+        config = await _get_config(guild.id)
+        current_id = config.get(message_field)
+        old = None
+
+        # a panel left behind in another channel (e.g. #welcome) is cleaned up
+        old_channel_id = config.get(channel_field)
+        if current_id and old_channel_id and old_channel_id != channel.id:
+            stale_channel = guild.get_channel(old_channel_id)
+            if stale_channel is not None:
+                try:
+                    stale = await stale_channel.fetch_message(current_id)
+                    await stale.delete()
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    pass
+
+        if current_id and not force:
+            try:
+                old = await channel.fetch_message(current_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                old = None
+            if old is not None and old.embeds:
+                if old.embeds[0].to_dict() == embed.to_dict():
+                    return "already posted", old.jump_url
+            if old is not None:
+                try:
+                    await old.delete()
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+
+        message = await channel.send(embed=embed, view=view)
+        await _set_config(
+            guild.id, **{message_field: message.id, channel_field: channel.id}
+        )
+        return "posted", message.jump_url
+
     async def _setup_logging(self, guild: discord.Guild) -> str:
         """Point every logging category at one staff-only #logs channel."""
         cog = self.bot.get_cog("Logging")
@@ -925,36 +971,33 @@ class Akatsuki(commands.Cog):
         if updates:
             await _set_config(guild.id, **updates)
 
-        # Re-post when the panel is missing *or* it sits in the wrong channel
-        # (e.g. it was posted in #welcome before the rules channel existed).
-        if (
-            force_panels
-            or not config["verify_message_id"]
-            or config["verify_channel_id"] != verify_channel.id
-        ):
-            message = await verify_channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
-            await _set_config(
-                guild.id,
-                verify_message_id=message.id,
-                verify_channel_id=verify_channel.id,
-            )
-        if (
-            force_panels
-            or not config["ticket_message_id"]
-            or config["ticket_channel_id"] != ticket_channel.id
-        ):
-            message = await ticket_channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
-            await _set_config(
-                guild.id,
-                ticket_message_id=message.id,
-                ticket_channel_id=ticket_channel.id,
-            )
+        verify_state, verify_url = await self._post_panel(
+            guild,
+            verify_channel,
+            VERIFY_EMBED,
+            VerifyView(self.bot),
+            "verify_message_id",
+            "verify_channel_id",
+            force_panels,
+        )
+        ticket_state, ticket_url = await self._post_panel(
+            guild,
+            ticket_channel,
+            TICKET_EMBED,
+            TicketPanelView(self.bot),
+            "ticket_message_id",
+            "ticket_channel_id",
+            force_panels,
+        )
 
         summary = discord.Embed(
             title=f"🩸 {BRAND_NAME} — setup complete",
             description=(
-                f"Verification panel: {verify_channel.mention}\n"
-                f"Ticket panel: {ticket_channel.mention}"
+                f"Verification panel: {verify_channel.mention} — {verify_state}"
+                + (f" · [open]({verify_url})" if verify_url else "")
+                + "\n"
+                f"Ticket panel: {ticket_channel.mention} — {ticket_state}"
+                + (f" · [open]({ticket_url})" if ticket_url else "")
             ),
             color=0xFF0000,
         )
@@ -995,7 +1038,11 @@ class Akatsuki(commands.Cog):
         if banner_note:
             summary.add_field(
                 name=f"{NEW} Banner",
-                value=banner_note,
+                value=(
+                    f"[Akatsuki banner]({banner_note})"
+                    if banner_note.startswith("http")
+                    else banner_note
+                ),
                 inline=False,
             )
         if created:
@@ -1204,21 +1251,33 @@ class Akatsuki(commands.Cog):
     @commands.has_permissions(administrator=True)
     async def verifypanel(self, ctx: commands.Context, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
-        message = await channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
-        await _set_config(
-            ctx.guild.id, verify_message_id=message.id, verify_channel_id=channel.id
+        state, url = await self._post_panel(
+            ctx.guild,
+            channel,
+            VERIFY_EMBED,
+            VerifyView(self.bot),
+            "verify_message_id",
+            "verify_channel_id",
+            force=True,
         )
-        await ctx.send(f"{TICK} Verification panel posted in {channel.mention}.")
+        link = f" — [open]({url})" if url else ""
+        await ctx.send(f"{TICK} Verification panel {state} in {channel.mention}{link}.")
 
     @akatsuki.command(name="ticketpanel", description="Post the ticket panel again")
     @commands.has_permissions(administrator=True)
     async def ticketpanel(self, ctx: commands.Context, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
-        message = await channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
-        await _set_config(
-            ctx.guild.id, ticket_message_id=message.id, ticket_channel_id=channel.id
+        state, url = await self._post_panel(
+            ctx.guild,
+            channel,
+            TICKET_EMBED,
+            TicketPanelView(self.bot),
+            "ticket_message_id",
+            "ticket_channel_id",
+            force=True,
         )
-        await ctx.send(f"{TICK} Ticket panel posted in {channel.mention}.")
+        link = f" — [open]({url})" if url else ""
+        await ctx.send(f"{TICK} Ticket panel {state} in {channel.mention}{link}.")
 
     @akatsuki.command(name="gate", description="Hide every channel until a member accepts the rules")
     @commands.has_permissions(administrator=True)

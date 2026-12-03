@@ -263,20 +263,57 @@ class zyrox(commands.AutoShardedBot):
         user_count = sum(g.member_count or 0 for g in self.guilds)
         guild_count = len(self.guilds)
 
+        command_count = len(set(self.commands))
+        ping = max(0, round(self.latency * 1000))
+        invite = "discord.gg/Q2tB8xHuTD"
+
+        # A real rotation: stats first, then the clan flavour, then the invite.
+        # Activities are built here so the custom status can carry a clickable
+        # invite in its state instead of a plain "Playing ...".
         self.status_list = [
-            (discord.ActivityType.playing, f"{prefix}help | {BotName} Clan"),
-            (discord.ActivityType.watching, f"{user_count} shinobi"),
-            (discord.ActivityType.watching, f"{guild_count} servers"),
-            (discord.ActivityType.listening, "Akatsuki · Itachi"),
-            (discord.ActivityType.playing, f"Protector {BotName}"),
+            discord.Activity(
+                type=discord.ActivityType.playing,
+                name=f"{prefix}help · {BotName} Clan",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.watching,
+                name=f"{guild_count} villages · {user_count:,} shinobi",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.listening,
+                name="Akatsuki · Itachi",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.playing,
+                name=f"{command_count} commands · {prefix}help",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.watching,
+                name=f"{ping}ms · Amegakure",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.competing,
+                name="Genin → Chūnin → Jōnin → Kage",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.custom,
+                name="",
+                state=f"{BotName} Clan · {invite}",
+            ),
+            discord.Activity(
+                type=discord.ActivityType.playing,
+                name=f"Protector {BotName} · security online",
+            ),
         ]
 
-        current = self.status_list[self.status_index % len(self.status_list)]
         # This task only changes the activity, not the online status (dnd, idle, etc.)
+        current = self.status_list[self.status_index % len(self.status_list)]
+        # Advance before sending so one rejected activity cannot block the
+        # rotation on the same entry forever.
+        self.status_index += 1
         try:
-            await self.change_presence(activity=discord.Activity(type=current[0], name=current[1]))
-            self.status_index += 1
-        except (discord.HTTPException, ConnectionError, asyncio.TimeoutError):
+            await self.change_presence(activity=current)
+        except (discord.HTTPException, ConnectionError, asyncio.TimeoutError, ValueError):
             # Gateway is reconnecting — try again on the next tick instead of spamming.
             return
 

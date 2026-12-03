@@ -75,6 +75,7 @@ from .commands.smp import SMP
 from .commands.slash_bridge import SlashBridge
 from .commands.slash_help import SlashHelp
 from .commands.client_hub import ClientHub
+from .commands.akatsuki import Akatsuki
 from .commands.diag import Diagnostics
 from .commands.encryption import encryption
 from .commands.calc import calculator
@@ -193,7 +194,7 @@ async def setup(bot: zyrox):
         Invcrole, Steal, Timer,
         Blacklist, Block, Nightmode, Badges, Antinuke, Whitelist, 
         Unwhitelist, Extraowner, Blackjack, Slots, Guild, Errors, Autorole2, Autorole, greet, AutoResponder,
-        Mention, AutoRole, React, AntiMemberUpdate, AntiBan, AntiBotAdd,
+        Mention, AutoRole, React, Akatsuki, AntiMemberUpdate, AntiBan, AntiBotAdd,
         AntiChannelCreate, AntiChannelDelete, AntiChannelUpdate, AntiEveryone, AntiGuildUpdate,
         AntiIntegration, AntiKick, AntiPrune, AntiRoleCreate, AntiRoleDelete,
         AntiRoleUpdate, AntiWebhookUpdate, AntiWebhookCreate, 
@@ -259,6 +260,7 @@ async def setup(bot: zyrox):
   await bot.add_cog(SlashBridge(bot))
   await bot.add_cog(SlashHelp(bot))
   await bot.add_cog(ClientHub(bot))
+  await bot.add_cog(Akatsuki(bot))
   await bot.add_cog(Diagnostics(bot))
   await bot.add_cog(encryption(bot))
   await bot.add_cog(calculator(bot))

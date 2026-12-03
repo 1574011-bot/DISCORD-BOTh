@@ -2266,24 +2266,44 @@ class Leveling (commands .Cog ):
             pass 
 
     async def apply_level_roles (self ,guild ,member ,level ):
-        """Apply level-based roles to a member."""
+        """Give the highest rank the member unlocked and drop the lower ones.
+
+        The old version only looked for a role mapped to the *exact* level, so a
+        member who jumped two levels in one message never got promoted.
+        """
         try :
             async with aiosqlite .connect (self .db_path )as db :
-                async with db .execute ("SELECT role_id FROM level_roles WHERE guild_id = ? AND level = ?",(guild .id ,level ))as cursor :
-                    result =await cursor .fetchone ()
-                    if result :
-                        role_id =result [0 ]
-                        role =guild .get_role (role_id )
-                        if role :
-                            try :
-                                await member .add_roles (role ,reason ="Reached level {}".format (level ))
-                                logger .info (f"Applied level role {role.name} to {member.name} in {guild.name}")
-                            except discord .Forbidden :
-                                logger .error (f"Missing permissions to add role {role.name} to {member.name} in {guild.name}")
-                            except discord .HTTPException as e :
-                                logger .error (f"Failed to add role {role.name} to {member.name} in {guild.name}: {e}")
-                        else :
-                            logger .warning (f"Role with ID {role_id} not found in {guild.name}")
+                async with db .execute (
+                "SELECT level, role_id FROM level_roles WHERE guild_id = ? AND level <= ? ORDER BY level DESC",
+                (guild .id ,level )
+                )as cursor :
+                    rows =await cursor .fetchall ()
+
+            if not rows :
+                return 
+
+            best_level ,best_role_id =rows [0 ]
+            best_role =guild .get_role (best_role_id )
+            if not best_role :
+                logger .warning (f"Role with ID {best_role_id} not found in {guild.name}")
+                return 
+
+            if best_role not in member .roles :
+                try :
+                    await member .add_roles (best_role ,reason ="Reached level {}".format (best_level ))
+                    logger .info (f"Applied level role {best_role.name} to {member.name} in {guild.name}")
+                except discord .Forbidden :
+                    logger .error (f"Missing permissions to add role {best_role.name} to {member.name} in {guild.name}")
+                except discord .HTTPException as e :
+                    logger .error (f"Failed to add role {best_role.name} to {member.name} in {guild.name}: {e}")
+
+            for lower_level ,lower_role_id in rows [1 :]:
+                lower_role =guild .get_role (lower_role_id )
+                if lower_role and lower_role in member .roles :
+                    try :
+                        await member .remove_roles (lower_role ,reason =f"Promoted to level {best_level}")
+                    except (discord .Forbidden ,discord .HTTPException ):
+                        pass 
         except Exception as e :
             logger .error (f"Error applying level roles: {e}")
 

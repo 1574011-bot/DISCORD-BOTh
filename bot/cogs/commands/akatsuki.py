@@ -59,6 +59,14 @@ from utils.emoji import (
     ZPLUS,
     ZSAFE,
     ZSETTINGS,
+    CODEBASE,
+    HANDSHAKE,
+    HEART3,
+    MESSAGE,
+    TARGET,
+    TIME,
+    ZBAN,
+    ZWARNING,
 )
 
 from .j2c import ControlPanelView
@@ -66,6 +74,11 @@ from .logging import LOG_CATEGORIES
 
 DB_PATH = "db/akatsuki.db"
 LEVELING_DB = "db/leveling.db"
+BANNER_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "assets",
+    "akatsuki_banner.png",
+)
 
 # level, role name, colour — taken from the Akatsuki Clan template
 RANKS = [
@@ -90,54 +103,85 @@ VERIFY_EMBED = discord.Embed(
     description=(
         f"{ZSAFE} **We are a clan, not a lobby.** Respect the people you play with, "
         "keep the base coordinates between members, and play fair.\n\n"
-        f"{ZARROW} Read the nine rules below, then press **I accept** — "
-        "the whole server unlocks instantly."
+        f"{ZARROW} **Fifteen rules** — one minute of reading. Press **I accept** at the "
+        "bottom and the whole server unlocks instantly.\n\n"
+        f"{ZWARNING} Breaking a rule costs you a rank before it costs you the clan."
     ),
     color=0xFF0000,
 )
 VERIFY_EMBED.add_field(
-    name=f"{ZPEOPLE} 1 · Respect",
-    value="No insults, no racism, no harassment — in chat and in game. A warning, then a mute.",
+    name=f"{ZPEOPLE} 01 · Respect",
+    value="No insults, no racism, no harassment — in chat, in voice and in game. Warning first, mute if it continues.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{WIFI} 2 · No spam",
+    name=f"{WIFI} 02 · No spam",
     value="No flooding, no caps spam, no pointless pings. Use the right channel for the right thing.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{ZBOT} 3 · No advertising",
-    value="No Discord invites or other servers without staff approval.",
+    name=f"{ZBOT} 03 · No advertising",
+    value="No Discord invites, no other servers, no ads in DMs. Partnerships go through a ticket.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{WARNING} 4 · Content",
+    name=f"{WARNING} 04 · Content",
     value="Nothing shocking, NSFW or illegal — not in text, not in images, not in voice.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{LOCK} 5 · Clan secrets",
-    value="What is said in the clan stays in the clan. Leaking base coords is an instant ban.",
+    name=f"{LOCK} 05 · Clan secrets",
+    value="What is said in the clan stays in the clan. Leaking base coords or the seed is an instant ban.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{SWORD} 6 · Fair play",
-    value="No cheats, no x-ray, no duping. The Minecraft server rules apply here too.",
+    name=f"{SWORD} 06 · Fair play",
+    value="No cheats, no x-ray, no duping, no hacked clients. Found a bug? Report it instead of abusing it.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{DENIED} 7 · No betrayal",
-    value="Stealing from or griefing a clan member's base means permanent removal.",
+    name=f"{DENIED} 07 · No betrayal",
+    value="Stealing from or griefing a clan member's base means permanent removal — no appeal.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{ZSAFE} 8 · Staff has the final say",
-    value="A problem? Open a ticket instead of arguing in public.",
+    name=f"{ZSAFE} 08 · Staff has the final say",
+    value="Staff decisions are final. Disagree? Open a ticket instead of arguing in public.",
     inline=False,
 )
 VERIFY_EMBED.add_field(
-    name=f"{ZMODULE} 9 · Nickname",
-    value="Your Discord nickname must match your Minecraft username.",
+    name=f"{ZMODULE} 09 · Nickname",
+    value="Your Discord nickname must match your Minecraft username so we can find you in game.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{MESSAGE} 10 · Channel use",
+    value="Chat in #general, Minecraft talk in #minecraft, problems in a ticket. Do not hijack other channels.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{MUSIC} 11 · Voice chat",
+    value="No mic spam, no screaming, no soundboards. Mute yourself when you are not talking.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{HEART3} 12 · No drama",
+    value="Take personal fights to DMs or a ticket. No public call-outs, no witch hunts, no screenshot wars.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{CODEBASE} 13 · One account",
+    value="One account per person. An alt used to dodge a sanction gets both accounts removed.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{TIME} 14 · Activity",
+    value="Silent for 30 days? You get pinged. 60 days and we free your slot — you can always come back.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{TICKET} 15 · Tickets",
+    value="One ticket per issue, no fake or troll tickets. Close your own ticket once it is solved.",
     inline=False,
 )
 VERIFY_EMBED.set_footer(text=f"{BRAND_NAME} Clan · warning → mute → kick → ban")
@@ -145,13 +189,23 @@ VERIFY_EMBED.set_footer(text=f"{BRAND_NAME} Clan · warning → mute → kick �
 TICKET_EMBED = discord.Embed(
     title=f"{TICKET} AKATSUKI SUPPORT",
     description=(
-        f"{INFO} Need help, want to report something, or talk to the staff privately?\n\n"
-        f"{RED_BUTTON} Press **Open a ticket** below. A private channel opens that only "
-        "you and the staff can see — the other members cannot read it.\n\n"
-        f"{ZARROW} One ticket per issue.\n"
-        f"{ZARROW} Close it yourself when it is solved."
+        f"{INFO} Need help, a report, a ban appeal or a partnership? Everything goes "
+        "through a ticket — no DMs to staff.\n\n"
+        f"{RED_BUTTON} Press **Open a ticket** below: a private channel opens and only "
+        "you and the staff can read it.\n\n"
+        f"{ZARROW} One ticket per issue · close it yourself once it is solved."
     ),
     color=0xFF0000,
+)
+TICKET_EMBED.add_field(
+    name=f"{TICKET} Ticket types",
+    value=(
+        f"{ZPEOPLE} **Support** — a question, a lost role, a bug\n"
+        f"{SWORD} **Report** — a cheater, a scammer, a rule breaker\n"
+        f"{ZBAN} **Appeal** — a mute, a kick, a ban\n"
+        f"{HANDSHAKE} **Partnership** — another clan or server"
+    ),
+    inline=False,
 )
 TICKET_EMBED.add_field(
     name=f"{PIN} What to include",
@@ -162,13 +216,36 @@ TICKET_EMBED.add_field(
     inline=False,
 )
 TICKET_EMBED.add_field(
-    name=f"{STAR} Response time",
-    value="Staff answers within **48 h**, usually much faster. Do not open a second ticket.",
+    name=f"{TIME} Response time",
+    value="Staff answers within **48 h**, usually much faster. Do not open a second ticket to hurry us.",
+    inline=False,
+)
+TICKET_EMBED.add_field(
+    name=f"{INFO} How it works",
+    value=(
+        "The bot creates a private channel for you. Talk there, add screenshots freely, "
+        "then press **Close** — the transcript stays with the staff."
+    ),
+    inline=False,
+)
+TICKET_EMBED.add_field(
+    name=f"{ZWARNING} Before you open",
+    value="Read the rules, search the channel history, and never ping staff in DMs. Fake tickets = sanction.",
+    inline=False,
+)
+TICKET_EMBED.add_field(
+    name=f"{DENIED} What we do not handle",
+    value="Free Nitro scams, bans from other servers, and account recovery — Discord support handles those, not us.",
+    inline=False,
+)
+TICKET_EMBED.add_field(
+    name=f"{HEART3} Partnerships",
+    value="Active clan or server with 150+ members, no NSFW, no toxicity. Open a ticket with your invite link.",
     inline=False,
 )
 TICKET_EMBED.add_field(
     name=f"{ZSAFE} Reports stay private",
-    value="A report never leaves the staff channel. No public call-outs, no drama.",
+    value="A report never leaves the staff channel. No public call-outs, no retaliation, no drama.",
     inline=False,
 )
 TICKET_EMBED.set_footer(text=f"{BRAND_NAME} Clan · private support")
@@ -383,7 +460,7 @@ class VerifyView(discord.ui.View):
 
     @discord.ui.button(
         label="I accept",
-        emoji="✅",
+        emoji=discord.PartialEmoji.from_str(TICK),
         style=discord.ButtonStyle.danger,
         custom_id="akatsuki_verify_accept",
     )
@@ -439,7 +516,7 @@ class TicketPanelView(discord.ui.View):
 
     @discord.ui.button(
         label="Open a ticket",
-        emoji="🎫",
+        emoji=discord.PartialEmoji.from_str(TICKET),
         style=discord.ButtonStyle.danger,
         custom_id="akatsuki_ticket_open",
     )
@@ -666,6 +743,34 @@ class Akatsuki(commands.Cog):
         await cog.save_guild_setup(guild.id, data)
         return f"{join_channel.mention} · panel in {panel.mention}"
 
+    async def _ensure_banner(self, guild: discord.Guild) -> str | None:
+        """Upload the clan banner once and reuse Discord's own CDN link."""
+        config = await _get_config(guild.id)
+        current = config.get("banner_url") or ""
+        if current.startswith("https://cdn.discordapp.com/attachments/"):
+            return current
+        if current == "-" or not os.path.exists(BANNER_FILE):
+            return None
+
+        channel = _find_channel(guild, ("logs", "log")) or _find_channel(
+            guild, ("welcome", "bienvenue")
+        )
+        if channel is None:
+            return None
+
+        try:
+            message = await channel.send(
+                f"{ZPLUS} **{BRAND_NAME} banner** — used by the welcome card. "
+                "Do not delete this message, the welcome image would break.",
+                file=discord.File(BANNER_FILE, filename="akatsuki_banner.png"),
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            return None
+
+        url = message.attachments[0].url
+        await _set_config(guild.id, banner_url=url)
+        return url
+
     async def _setup_logging(self, guild: discord.Guild) -> str:
         """Point every logging category at one staff-only #logs channel."""
         cog = self.bot.get_cog("Logging")
@@ -805,6 +910,12 @@ class Akatsuki(commands.Cog):
         except (discord.Forbidden, discord.HTTPException) as exc:
             logs_note = f"could not create it ({exc})"
 
+        banner_note = ""
+        try:
+            banner_note = await self._ensure_banner(guild) or ""
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            banner_note = f"could not upload it ({exc})"
+
         config = await _get_config(guild.id)
         updates: dict[str, int] = {}
         if verified:
@@ -879,6 +990,12 @@ class Akatsuki(commands.Cog):
             summary.add_field(
                 name=f"{ZBOT} Logs",
                 value=logs_note,
+                inline=False,
+            )
+        if banner_note:
+            summary.add_field(
+                name=f"{NEW} Banner",
+                value=banner_note,
                 inline=False,
             )
         if created:

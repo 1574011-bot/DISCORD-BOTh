@@ -30,7 +30,38 @@ import discord
 from discord.ext import commands
 
 from utils.config import BRAND_NAME, OWNER_IDS
-from utils.emoji import CROSS, TICK
+from utils.emoji import (
+    ARROWRED,
+    CHANNEL,
+    CROSS,
+    DENIED,
+    GAMES,
+    ICONS_PLUS,
+    INFO,
+    LEVEL_UP,
+    LOCK,
+    MINECRAFT,
+    MUSIC,
+    NEW,
+    PIN,
+    RED_BUTTON,
+    STAR,
+    SWORD,
+    TICK,
+    TICKET,
+    WARNING,
+    WIFI,
+    ZARROW,
+    ZBOT,
+    ZCROSS,
+    ZMODULE,
+    ZPEOPLE,
+    ZPLUS,
+    ZSAFE,
+    ZSETTINGS,
+)
+
+from .j2c import ControlPanelView
 
 DB_PATH = "db/akatsuki.db"
 LEVELING_DB = "db/leveling.db"
@@ -54,29 +85,92 @@ PING_ROLES = ["🔔 Announcements", "🎉 Events", "☕ Java", "📱 Bedrock"]
 STAFF_ROLE_NAMES = ["👑 Leader", "🩸 Co-Leader", "🛡 Moderator"]
 
 VERIFY_EMBED = discord.Embed(
-    title="✅ Verification — Akatsuki Clan",
+    title=f"{ZCROSS} AKATSUKI CLAN — RULES",
     description=(
-        "**Read the rules, then click the button below.**\n\n"
-        "Clicking **I accept** confirms that you read and accept the clan rules:\n"
-        "> 1. Respect every member — no insults, no harassment.\n"
-        "> 2. No spam, no advertising, no leaks of clan coordinates.\n"
-        "> 3. Fair play only — no cheats, no x-ray, no duping.\n\n"
-        "Once accepted you get the **✅ Verified** role and the whole server opens up."
+        f"{ZSAFE} **We are a clan, not a lobby.** Respect the people you play with, "
+        "keep the base coordinates between members, and play fair.\n\n"
+        f"{ZARROW} Read the nine rules below, then press **I accept** — "
+        "the whole server unlocks instantly."
     ),
     color=0xFF0000,
 )
-VERIFY_EMBED.set_footer(text=f"{BRAND_NAME} Clan · one click and you are in")
+VERIFY_EMBED.add_field(
+    name=f"{ZPEOPLE} 1 · Respect",
+    value="No insults, no racism, no harassment — in chat and in game. A warning, then a mute.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{WIFI} 2 · No spam",
+    value="No flooding, no caps spam, no pointless pings. Use the right channel for the right thing.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{ZBOT} 3 · No advertising",
+    value="No Discord invites or other servers without staff approval.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{WARNING} 4 · Content",
+    value="Nothing shocking, NSFW or illegal — not in text, not in images, not in voice.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{LOCK} 5 · Clan secrets",
+    value="What is said in the clan stays in the clan. Leaking base coords is an instant ban.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{SWORD} 6 · Fair play",
+    value="No cheats, no x-ray, no duping. The Minecraft server rules apply here too.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{DENIED} 7 · No betrayal",
+    value="Stealing from or griefing a clan member's base means permanent removal.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{ZSAFE} 8 · Staff has the final say",
+    value="A problem? Open a ticket instead of arguing in public.",
+    inline=False,
+)
+VERIFY_EMBED.add_field(
+    name=f"{ZMODULE} 9 · Nickname",
+    value="Your Discord nickname must match your Minecraft username.",
+    inline=False,
+)
+VERIFY_EMBED.set_footer(text=f"{BRAND_NAME} Clan · warning → mute → kick → ban")
 
 TICKET_EMBED = discord.Embed(
-    title="🎫 Akatsuki Support",
+    title=f"{TICKET} AKATSUKI SUPPORT",
     description=(
-        "Got a problem, a report or a question for the staff?\n\n"
-        "Click **Open a ticket** — a private channel opens that only you and the staff can see.\n"
-        "One ticket at a time, please. Close it yourself when it is done."
+        f"{INFO} Need help, want to report something, or talk to the staff privately?\n\n"
+        f"{RED_BUTTON} Press **Open a ticket** below. A private channel opens that only "
+        "you and the staff can see — the other members cannot read it.\n\n"
+        f"{ZARROW} One ticket per issue.\n"
+        f"{ZARROW} Close it yourself when it is solved."
     ),
     color=0xFF0000,
 )
-TICKET_EMBED.set_footer(text=f"{BRAND_NAME} Clan · staff answers as soon as possible")
+TICKET_EMBED.add_field(
+    name=f"{PIN} What to include",
+    value=(
+        "Your Minecraft username, what happened, when it happened, and screenshots "
+        "if you have them. Coordinates only if they are yours."
+    ),
+    inline=False,
+)
+TICKET_EMBED.add_field(
+    name=f"{STAR} Response time",
+    value="Staff answers within **48 h**, usually much faster. Do not open a second ticket.",
+    inline=False,
+)
+TICKET_EMBED.add_field(
+    name=f"{ZSAFE} Reports stay private",
+    value="A report never leaves the staff channel. No public call-outs, no drama.",
+    inline=False,
+)
+TICKET_EMBED.set_footer(text=f"{BRAND_NAME} Clan · private support")
 
 
 _db_ready = False
@@ -97,20 +191,24 @@ async def _init_db() -> None:
                 verify_message_id INTEGER,
                 ticket_message_id INTEGER,
                 verify_channel_id INTEGER,
-                ticket_channel_id INTEGER
+                ticket_channel_id INTEGER,
+                banner_url TEXT
             )
             """
         )
         async with db.execute("PRAGMA table_info(akatsuki_config)") as cursor:
             columns = {row[1] for row in await cursor.fetchall()}
-        for column in (
-            "verify_message_id",
-            "ticket_message_id",
-            "verify_channel_id",
-            "ticket_channel_id",
+        for column, sql_type in (
+            ("verify_message_id", "INTEGER"),
+            ("ticket_message_id", "INTEGER"),
+            ("verify_channel_id", "INTEGER"),
+            ("ticket_channel_id", "INTEGER"),
+            ("banner_url", "TEXT"),
         ):
             if column not in columns:
-                await db.execute(f"ALTER TABLE akatsuki_config ADD COLUMN {column} INTEGER")
+                await db.execute(
+                    f"ALTER TABLE akatsuki_config ADD COLUMN {column} {sql_type}"
+                )
         await db.commit()
     _db_ready = True
 
@@ -120,7 +218,7 @@ async def _get_config(guild_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT welcome_channel_id, verified_role_id, verify_message_id, "
-            "ticket_message_id, verify_channel_id, ticket_channel_id "
+            "ticket_message_id, verify_channel_id, ticket_channel_id, banner_url "
             "FROM akatsuki_config WHERE guild_id = ?",
             (guild_id,),
         ) as cursor:
@@ -133,6 +231,7 @@ async def _get_config(guild_id: int) -> dict:
             "ticket_message_id": None,
             "verify_channel_id": None,
             "ticket_channel_id": None,
+            "banner_url": None,
         }
     return {
         "welcome_channel_id": row[0],
@@ -141,6 +240,7 @@ async def _get_config(guild_id: int) -> dict:
         "ticket_message_id": row[3],
         "verify_channel_id": row[4],
         "ticket_channel_id": row[5],
+        "banner_url": row[6],
     }
 
 
@@ -217,6 +317,18 @@ def _welcome_channel(guild: discord.Guild) -> discord.TextChannel | None:
         or _find_channel(guild, WELCOME_HINTS)
         or guild.system_channel
     )
+
+
+def _banner_url(config: dict | None, guild: discord.Guild | None = None) -> str | None:
+    """Welcome image: `>akatsuki banner`, then the env var, then the guild banner."""
+    if config and config.get("banner_url"):
+        return config["banner_url"]
+    from_env = (os.getenv("AKATSUKI_BANNER_URL") or "").strip()
+    if from_env:
+        return from_env
+    if guild is not None and guild.banner:
+        return guild.banner.url
+    return None
 
 
 def _staff_roles(guild: discord.Guild) -> list[discord.Role]:
@@ -500,6 +612,48 @@ class Akatsuki(commands.Cog):
             except aiosqlite.Error:
                 await db.rollback()
 
+    async def _setup_j2c(self, guild: discord.Guild) -> str:
+        """Create the Join to Create voice channel and its control panel."""
+        cog = self.bot.get_cog("JoinToCreate")
+        if cog is None:
+            return "the J2C cog is not loaded"
+        if guild.id in getattr(cog, "setup_data", {}):
+            return "already configured"
+
+        category = (
+            discord.utils.get(guild.categories, name="🔊 VOICE")
+            or discord.utils.get(guild.categories, name="VOICE")
+            or discord.utils.get(guild.categories, name="J2C")
+        )
+        if category is None:
+            category = await guild.create_category("🔊 VOICE", reason=f"{BRAND_NAME} setup")
+
+        join_channel = discord.utils.get(guild.voice_channels, name="➕ Join to Create")
+        if join_channel is None:
+            join_channel = await guild.create_voice_channel(
+                "➕ Join to Create", category=category, reason=f"{BRAND_NAME} setup"
+            )
+
+        panel = discord.utils.get(guild.text_channels, name="voice-panel")
+        if panel is None:
+            panel = await guild.create_text_channel(
+                "voice-panel", category=category, reason=f"{BRAND_NAME} setup"
+            )
+
+        view = ControlPanelView(cog, guild)
+        message = await panel.send(view=view)
+        self.bot.add_view(view, message_id=message.id)
+
+        data = {
+            "join_channel_id": join_channel.id,
+            "control_channel_id": panel.id,
+            "control_message_id": message.id,
+            "category_id": category.id,
+        }
+        cog.setup_data[guild.id] = data
+        await cog.save_guild_setup(guild.id, data)
+        return f"{join_channel.mention} · panel in {panel.mention}"
+
     async def _apply_gate(
         self,
         guild: discord.Guild,
@@ -594,6 +748,12 @@ class Akatsuki(commands.Cog):
                 guild, verified, [verify_channel, welcome_channel or verify_channel]
             )
 
+        j2c_note = ""
+        try:
+            j2c_note = await self._setup_j2c(guild)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            j2c_note = f"could not create it ({exc})"
+
         config = await _get_config(guild.id)
         updates: dict[str, int] = {}
         if verified:
@@ -651,11 +811,17 @@ class Akatsuki(commands.Cog):
             )
         if verified is not None:
             summary.add_field(
-                name="Access gate",
+                name=f"{LOCK} Access gate",
                 value=(
-                    f"🔒 {locked} channel(s) locked · 👁 {kept} readable before verification"
+                    f"{locked} channel(s) locked · {kept} readable before verification"
                     + (f" · ⚠ {failed} failed" if failed else "")
                 ),
+                inline=False,
+            )
+        if j2c_note:
+            summary.add_field(
+                name=f"{ICONS_PLUS} Join to Create",
+                value=j2c_note,
                 inline=False,
             )
         if created:
@@ -903,6 +1069,37 @@ class Akatsuki(commands.Cog):
             text += f"\n{CROSS} **{failed}** channel(s) could not be changed (missing permission)."
         await ctx.send(text)
 
+    @akatsuki.command(name="banner", description="Set the image used on the welcome card")
+    @commands.has_permissions(administrator=True)
+    async def banner(self, ctx: commands.Context, url: str = None):
+        if url is None:
+            config = await _get_config(ctx.guild.id)
+            current = _banner_url(config, ctx.guild)
+            return await ctx.send(f"{INFO} Current welcome banner: {current or '`none`'}")
+
+        if url.lower() in ("off", "clear", "none"):
+            await _set_config(ctx.guild.id, banner_url=None)
+            return await ctx.send(f"{TICK} Welcome banner removed.")
+
+        if not url.startswith("http"):
+            return await ctx.send(
+                f"{CROSS} Send a direct image link (`https://…`), or reply with the image."
+            )
+
+        await _set_config(ctx.guild.id, banner_url=url)
+        await ctx.send(f"{TICK} Welcome banner set.")
+
+    @akatsuki.command(name="j2c", description="Create the Join to Create voice channel and its panel")
+    @commands.has_permissions(administrator=True)
+    async def j2c(self, ctx: commands.Context):
+        try:
+            note = await self._setup_j2c(ctx.guild)
+        except discord.Forbidden:
+            return await ctx.send(
+                f"{CROSS} I need **Manage Channels** to build the voice system."
+            )
+        await ctx.send(f"{TICK} Join to Create — {note}.")
+
     @akatsuki.command(name="welcome", description="Set (or clear) the welcome channel")
     @commands.has_permissions(administrator=True)
     async def welcome(self, ctx: commands.Context, channel: discord.TextChannel = None):
@@ -924,19 +1121,29 @@ class Akatsuki(commands.Cog):
         if channel is None:
             return
 
+        rules_channel = _find_channel(member.guild, RULES_HINTS)
+        rules_hint = rules_channel.mention if rules_channel else "the rules channel"
+
         embed = discord.Embed(
-            title=f"☁ Welcome to the Akatsuki, {member.display_name}!",
+            title=f"{ZCROSS} Welcome to the Akatsuki, {member.display_name}!",
             description=(
-                f"You are the **{member.guild.member_count}th** shinobi here.\n\n"
-                "📜 Read the rules and click **I accept** to unlock the server.\n"
-                "📝 Want the clan? Drop your application in the applications channel.\n\n"
-                f"🩸 {member.guild.name}"
+                f"{ZPEOPLE} You are the **{member.guild.member_count}th** shinobi here.\n\n"
+                f"{ARROWRED} Read the rules and press **I accept** in {rules_hint} — "
+                "the whole server unlocks instantly.\n"
+                f"{ARROWRED} Want the clan? Drop your application in the applications channel.\n"
+                f"{ARROWRED} Take your **Java** or **Bedrock** role so we know how you play.\n\n"
+                f"{ZSAFE} **{member.guild.name}**"
             ),
             color=0xFF0000,
         )
+        banner = _banner_url(config, member.guild)
+        if banner:
+            embed.set_image(url=banner)
         embed.set_thumbnail(url=member.display_avatar.url)
-        if member.guild.icon:
-            embed.set_footer(text=f"{BRAND_NAME} Clan", icon_url=member.guild.icon.url)
+        embed.set_footer(
+            text=f"{BRAND_NAME} Clan · welcome home",
+            icon_url=member.guild.icon.url if member.guild.icon else None,
+        )
 
         try:
             await channel.send(content=member.mention, embed=embed)

@@ -177,11 +177,20 @@ def _find_channel(
     return None
 
 
+def _first_writable(guild: discord.Guild) -> discord.TextChannel | None:
+    me = guild.me
+    for channel in guild.text_channels:
+        if me is not None and channel.permissions_for(me).send_messages:
+            return channel
+    return None
+
+
 def _panel_channel(guild: discord.Guild) -> discord.TextChannel | None:
     return (
         _channel_from_env(guild, "AKATSUKI_PANEL_CHANNEL_ID")
         or _find_channel(guild, ("rules", "verify", "welcome"))
         or guild.system_channel
+        or _first_writable(guild)
     )
 
 
@@ -416,6 +425,7 @@ class Akatsuki(commands.Cog):
         self._autosetup_ran = False
 
     async def cog_load(self):
+        print("[akatsuki] cog loaded")
         await _init_db()
         # Persistent views must be registered once per process, otherwise the
         # buttons die after a restart.
@@ -598,6 +608,7 @@ class Akatsuki(commands.Cog):
         when it is not set, only in guilds where a bot owner is an admin.
         Set AKATSUKI_AUTOSETUP=false to turn it off.
         """
+        print(f"[akatsuki] on_ready (autosetup_ran={self._autosetup_ran})")
         if self._autosetup_ran:
             return
         self._autosetup_ran = True
@@ -605,16 +616,23 @@ class Akatsuki(commands.Cog):
             return
 
         pinned_guild = (os.getenv("AKATSUKI_GUILD_ID") or "").strip()
+        print(
+            f"[akatsuki] auto-setup check: guilds={len(self.bot.guilds)} "
+            f"owners={OWNER_IDS} pinned={pinned_guild or 'none'}"
+        )
         for guild in list(self.bot.guilds):
             if pinned_guild.isdigit() and guild.id != int(pinned_guild):
+                print(f"[akatsuki] {guild.name}: skipped (not the pinned guild)")
                 continue
             if not pinned_guild.isdigit() and not self._owner_present(guild):
+                print(f"[akatsuki] {guild.name}: skipped (no bot owner with admin here)")
                 continue
 
             channel = _panel_channel(guild)
             if channel is None:
-                print(f"[akatsuki] no usable panel channel in {guild.name}")
+                print(f"[akatsuki] {guild.name}: no channel I can post in")
                 continue
+            print(f"[akatsuki] {guild.name}: setting up in #{channel.name}")
 
             ticket_channel = (
                 _find_channel(guild, ("ticket", "support"), exclude=(channel.id,))
@@ -628,10 +646,56 @@ class Akatsuki(commands.Cog):
                     welcome_channel=_welcome_channel(guild),
                 )
                 print(f"[akatsuki] auto-setup complete in {guild.name}")
-            except discord.Forbidden:
-                print(f"[akatsuki] auto-setup skipped in {guild.name}: missing permissions")
+            except discord.Forbidden as exc:
+                print(f"[akatsuki] auto-setup skipped in {guild.name}: missing permissions ({exc})")
             except Exception as exc:  # never let setup break the boot
+                import traceback
+
                 print(f"[akatsuki] auto-setup failed in {guild.name}: {exc}")
+                traceback.print_exc()
+
+    @akatsuki.command(name="debug", description="Why the automatic setup did or did not run")
+    @commands.has_permissions(administrator=True)
+    async def debug(self, ctx: commands.Context):
+        guild = ctx.guild
+        config = await _get_config(guild.id)
+        me = guild.me
+        perms = me.guild_permissions if me else None
+
+        commit = "local"
+        for var in ("RAILWAY_GIT_COMMIT_SHA", "GIT_COMMIT", "SOURCE_VERSION", "COMMIT_SHA"):
+            value = (os.getenv(var) or "").strip()
+            if value:
+                commit = value[:7]
+                break
+
+        wanted = [name for _, name, _ in RANKS] + [name for name, _ in CLAN_ROLES]
+        roles = {name: discord.utils.get(guild.roles, name=name) for name in wanted}
+        panel = _panel_channel(guild)
+        ticket = _find_channel(guild, ("ticket", "support"))
+        welcome = _welcome_channel(guild)
+
+        lines = [
+            f"**Build:** `{commit}`",
+            f"**Auto-setup:** env=`{_env_flag('AKATSUKI_AUTOSETUP', True)}` ran=`{self._autosetup_ran}`",
+            f"**Guild:** `{guild.id}` · pinned=`{os.getenv('AKATSUKI_GUILD_ID') or 'none'}`",
+            f"**Owner with admin here:** `{self._owner_present(guild)}`",
+            f"**Panel channel:** {panel.mention if panel else '`not found`'}",
+            f"**Ticket channel:** {ticket.mention if ticket else '`not found`'}",
+            f"**Welcome channel:** {welcome.mention if welcome else '`not found`'}",
+            f"**Permissions:** manage_roles=`{getattr(perms, 'manage_roles', False)}` "
+            f"manage_channels=`{getattr(perms, 'manage_channels', False)}`",
+            "**Roles:** "
+            + ", ".join(f"{name}={'ok' if role else 'missing'}" for name, role in roles.items()),
+            f"**Saved panels:** verify=`{config['verify_message_id']}` ticket=`{config['ticket_message_id']}`",
+        ]
+        embed = discord.Embed(
+            title="🩺 Akatsuki diagnostics",
+            description="\n".join(lines),
+            color=0xFF0000,
+        )
+        embed.set_footer(text="Send this to your developer if something looks wrong")
+        await ctx.send(embed=embed)
 
     @akatsuki.command(name="ranks", description="Show the rank ladder")
     async def ranks_cmd(self, ctx: commands.Context):

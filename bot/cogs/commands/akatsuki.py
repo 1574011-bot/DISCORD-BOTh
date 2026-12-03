@@ -62,6 +62,7 @@ from utils.emoji import (
 )
 
 from .j2c import ControlPanelView
+from .logging import LOG_CATEGORIES
 
 DB_PATH = "db/akatsuki.db"
 LEVELING_DB = "db/leveling.db"
@@ -319,13 +320,24 @@ def _welcome_channel(guild: discord.Guild) -> discord.TextChannel | None:
     )
 
 
+DEFAULT_BANNER_URL = (
+    "https://i.postimg.cc/HLBFtsm7/"
+    "Le5Ad83l-E2Im-TMp-Qy-UP7Sv-1796222206743-na1fn-L2hvb-WUvd-WJ1bn-R1L2Fr-"
+    "YXRzd-Wtp-LWNs-YW4t-Ym-Fubm-V.webp"
+)
+
+
 def _banner_url(config: dict | None, guild: discord.Guild | None = None) -> str | None:
-    """Welcome image: `>akatsuki banner`, then the env var, then the guild banner."""
+    """Welcome image: `>akatsuki banner`, the env var, the clan banner, guild banner."""
+    if config and config.get("banner_url") == "-":
+        return None  # explicit `>akatsuki banner clear`
     if config and config.get("banner_url"):
         return config["banner_url"]
     from_env = (os.getenv("AKATSUKI_BANNER_URL") or "").strip()
     if from_env:
         return from_env
+    if DEFAULT_BANNER_URL:
+        return DEFAULT_BANNER_URL
     if guild is not None and guild.banner:
         return guild.banner.url
     return None
@@ -654,6 +666,39 @@ class Akatsuki(commands.Cog):
         await cog.save_guild_setup(guild.id, data)
         return f"{join_channel.mention} · panel in {panel.mention}"
 
+    async def _setup_logging(self, guild: discord.Guild) -> str:
+        """Point every logging category at one staff-only #logs channel."""
+        cog = self.bot.get_cog("Logging")
+        if cog is None:
+            return "the Logging cog is not loaded"
+
+        existing = await cog._get_log_config(guild.id) or {}
+        channels = dict(existing.get("log_channels") or {})
+
+        channel = _find_channel(guild, ("logs", "log"))
+        if channel is None:
+            staff_category = discord.utils.get(guild.categories, name="🔒 STAFF")
+            overwrites = None
+            if staff_category is None:
+                overwrites = {
+                    guild.default_role: discord.PermissionOverwrite(view_channel=False)
+                }
+            channel = await guild.create_text_channel(
+                "logs",
+                category=staff_category,
+                overwrites=overwrites,
+                topic="Akatsuki logs — messages, members, voice, roles, channels",
+                reason=f"{BRAND_NAME} setup",
+            )
+
+        for category in LOG_CATEGORIES:
+            if not channels.get(category):
+                channels[category] = channel.id
+        enabled = {category: True for category in LOG_CATEGORIES}
+
+        await cog._save_log_config(guild.id, channels, enabled, [], [], [], None)
+        return f"{len(LOG_CATEGORIES)} log types → {channel.mention}"
+
     async def _apply_gate(
         self,
         guild: discord.Guild,
@@ -754,6 +799,12 @@ class Akatsuki(commands.Cog):
         except (discord.Forbidden, discord.HTTPException) as exc:
             j2c_note = f"could not create it ({exc})"
 
+        logs_note = ""
+        try:
+            logs_note = await self._setup_logging(guild)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logs_note = f"could not create it ({exc})"
+
         config = await _get_config(guild.id)
         updates: dict[str, int] = {}
         if verified:
@@ -822,6 +873,12 @@ class Akatsuki(commands.Cog):
             summary.add_field(
                 name=f"{ICONS_PLUS} Join to Create",
                 value=j2c_note,
+                inline=False,
+            )
+        if logs_note:
+            summary.add_field(
+                name=f"{ZBOT} Logs",
+                value=logs_note,
                 inline=False,
             )
         if created:
@@ -1078,7 +1135,7 @@ class Akatsuki(commands.Cog):
             return await ctx.send(f"{INFO} Current welcome banner: {current or '`none`'}")
 
         if url.lower() in ("off", "clear", "none"):
-            await _set_config(ctx.guild.id, banner_url=None)
+            await _set_config(ctx.guild.id, banner_url="-")
             return await ctx.send(f"{TICK} Welcome banner removed.")
 
         if not url.startswith("http"):
@@ -1088,6 +1145,15 @@ class Akatsuki(commands.Cog):
 
         await _set_config(ctx.guild.id, banner_url=url)
         await ctx.send(f"{TICK} Welcome banner set.")
+
+    @akatsuki.command(name="logs", description="Wire every log type to the #logs channel")
+    @commands.has_permissions(administrator=True)
+    async def logs(self, ctx: commands.Context):
+        try:
+            note = await self._setup_logging(ctx.guild)
+        except discord.Forbidden:
+            return await ctx.send(f"{CROSS} I need **Manage Channels** to create the logs channel.")
+        await ctx.send(f"{TICK} Logging — {note}.")
 
     @akatsuki.command(name="j2c", description="Create the Join to Create voice channel and its panel")
     @commands.has_permissions(administrator=True)

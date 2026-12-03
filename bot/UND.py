@@ -187,7 +187,7 @@ def _clock(seconds: float) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-@client.command(name='spotify', aliases=['sp', 'nowplaying'])
+@client.command(name='spotify', aliases=['sp'])
 async def spotify(ctx: Context, user: discord.Member = None):
     """Shows what a member is listening to on Spotify, as a now-playing card."""
     user = user or ctx.author

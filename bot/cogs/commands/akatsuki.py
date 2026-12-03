@@ -29,7 +29,7 @@ import aiosqlite
 import discord
 from discord.ext import commands
 
-from utils.config import BRAND_NAME
+from utils.config import BRAND_NAME, OWNER_IDS
 from utils.emoji import CROSS, TICK
 
 DB_PATH = "db/akatsuki.db"
@@ -79,7 +79,13 @@ TICKET_EMBED = discord.Embed(
 TICKET_EMBED.set_footer(text=f"{BRAND_NAME} Clan · staff answers as soon as possible")
 
 
+_db_ready = False
+
+
 async def _init_db() -> None:
+    global _db_ready
+    if _db_ready:
+        return
     os.makedirs("db", exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
@@ -87,23 +93,43 @@ async def _init_db() -> None:
             CREATE TABLE IF NOT EXISTS akatsuki_config (
                 guild_id INTEGER PRIMARY KEY,
                 welcome_channel_id INTEGER,
-                verified_role_id INTEGER
+                verified_role_id INTEGER,
+                verify_message_id INTEGER,
+                ticket_message_id INTEGER
             )
             """
         )
+        async with db.execute("PRAGMA table_info(akatsuki_config)") as cursor:
+            columns = {row[1] for row in await cursor.fetchall()}
+        for column in ("verify_message_id", "ticket_message_id"):
+            if column not in columns:
+                await db.execute(f"ALTER TABLE akatsuki_config ADD COLUMN {column} INTEGER")
         await db.commit()
+    _db_ready = True
 
 
 async def _get_config(guild_id: int) -> dict:
+    await _init_db()
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT welcome_channel_id, verified_role_id FROM akatsuki_config WHERE guild_id = ?",
+            "SELECT welcome_channel_id, verified_role_id, verify_message_id, "
+            "ticket_message_id FROM akatsuki_config WHERE guild_id = ?",
             (guild_id,),
         ) as cursor:
             row = await cursor.fetchone()
     if not row:
-        return {"welcome_channel_id": None, "verified_role_id": None}
-    return {"welcome_channel_id": row[0], "verified_role_id": row[1]}
+        return {
+            "welcome_channel_id": None,
+            "verified_role_id": None,
+            "verify_message_id": None,
+            "ticket_message_id": None,
+        }
+    return {
+        "welcome_channel_id": row[0],
+        "verified_role_id": row[1],
+        "verify_message_id": row[2],
+        "ticket_message_id": row[3],
+    }
 
 
 async def _set_config(guild_id: int, **fields) -> None:
@@ -118,6 +144,53 @@ async def _set_config(guild_id: int, **fields) -> None:
                 (value, guild_id),
             )
         await db.commit()
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def _channel_from_env(guild: discord.Guild, key: str) -> discord.TextChannel | None:
+    raw = (os.getenv(key) or "").strip().strip("<#>")
+    if raw.isdigit():
+        channel = guild.get_channel(int(raw))
+        if isinstance(channel, discord.TextChannel):
+            return channel
+    return None
+
+
+def _find_channel(
+    guild: discord.Guild, keywords: tuple[str, ...], exclude: tuple[int, ...] = ()
+) -> discord.TextChannel | None:
+    me = guild.me
+    for channel in guild.text_channels:
+        if channel.id in exclude or me is None:
+            continue
+        if not channel.permissions_for(me).send_messages:
+            continue
+        name = channel.name.lower()
+        if any(keyword in name for keyword in keywords):
+            return channel
+    return None
+
+
+def _panel_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return (
+        _channel_from_env(guild, "AKATSUKI_PANEL_CHANNEL_ID")
+        or _find_channel(guild, ("rules", "verify", "welcome"))
+        or guild.system_channel
+    )
+
+
+def _welcome_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return (
+        _channel_from_env(guild, "AKATSUKI_WELCOME_CHANNEL_ID")
+        or _find_channel(guild, ("welcome", "👋"))
+        or guild.system_channel
+    )
 
 
 def _staff_roles(guild: discord.Guild) -> list[discord.Role]:
@@ -340,6 +413,7 @@ class Akatsuki(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self._autosetup_ran = False
 
     async def cog_load(self):
         await _init_db()
@@ -411,49 +485,58 @@ class Akatsuki(commands.Cog):
         if ctx.invoked_subcommand is None:
             await ctx.send_help(ctx.command)
 
-    @akatsuki.command(name="setup", description="Create the clan roles and post the panels")
-    @commands.has_permissions(administrator=True)
-    async def setup(self, ctx: commands.Context, channel: discord.TextChannel = None):
-        channel = channel or ctx.channel
-        guild = ctx.guild
-
+    async def _run_setup(
+        self,
+        guild: discord.Guild,
+        verify_channel: discord.TextChannel,
+        ticket_channel: discord.TextChannel | None = None,
+        welcome_channel: discord.TextChannel | None = None,
+        force_panels: bool = False,
+    ) -> discord.Embed:
+        """Create the clan roles, wire the ranks and post each panel once."""
+        ticket_channel = ticket_channel or verify_channel
         created, existing = [], []
         rank_roles: dict[int, discord.Role] = {}
 
-        try:
-            for level, name, colour in RANKS:
-                role, is_new = await self._ensure_role(guild, name, colour)
-                rank_roles[level] = role
-                (created if is_new else existing).append(role.name)
+        for level, name, colour in RANKS:
+            role, is_new = await self._ensure_role(guild, name, colour)
+            rank_roles[level] = role
+            (created if is_new else existing).append(role.name)
 
-            clan_roles: dict[str, discord.Role] = {}
-            for name, colour in CLAN_ROLES:
-                role, is_new = await self._ensure_role(guild, name, colour)
-                clan_roles[name] = role
-                (created if is_new else existing).append(role.name)
+        clan_roles: dict[str, discord.Role] = {}
+        for name, colour in CLAN_ROLES:
+            role, is_new = await self._ensure_role(guild, name, colour)
+            clan_roles[name] = role
+            (created if is_new else existing).append(role.name)
 
-            for name in PING_ROLES:
-                role, is_new = await self._ensure_role(guild, name, None)
-                (created if is_new else existing).append(role.name)
-        except discord.Forbidden:
-            return await ctx.send(
-                f"{CROSS} I need the **Manage Roles** permission to create the clan roles."
-            )
+        for name in PING_ROLES:
+            role, is_new = await self._ensure_role(guild, name, None)
+            (created if is_new else existing).append(role.name)
 
         await self._map_rank_roles(guild, rank_roles)
 
+        config = await _get_config(guild.id)
+        updates: dict[str, int] = {}
         verified = clan_roles.get("✅ Verified")
         if verified:
-            await _set_config(guild.id, verified_role_id=verified.id)
+            updates["verified_role_id"] = verified.id
+        if welcome_channel:
+            updates["welcome_channel_id"] = welcome_channel.id
+        if updates:
+            await _set_config(guild.id, **updates)
 
-        await channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
-        await channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
+        if force_panels or not config["verify_message_id"]:
+            message = await verify_channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
+            await _set_config(guild.id, verify_message_id=message.id)
+        if force_panels or not config["ticket_message_id"]:
+            message = await ticket_channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
+            await _set_config(guild.id, ticket_message_id=message.id)
 
         summary = discord.Embed(
             title=f"🩸 {BRAND_NAME} — setup complete",
             description=(
-                f"Panels posted in {channel.mention}.\n"
-                f"Run `>akatsuki welcome #{channel.name}` to turn on the join message."
+                f"Verification panel: {verify_channel.mention}\n"
+                f"Ticket panel: {ticket_channel.mention}"
             ),
             color=0xFF0000,
         )
@@ -464,12 +547,91 @@ class Akatsuki(commands.Cog):
             ),
             inline=False,
         )
+        if welcome_channel:
+            summary.add_field(
+                name="Welcome",
+                value=f"New members are greeted in {welcome_channel.mention}.",
+                inline=False,
+            )
         if created:
             summary.add_field(name="Created", value=", ".join(created), inline=False)
         if existing:
             summary.add_field(name="Already existed", value=", ".join(existing), inline=False)
         summary.set_footer(text="Move my role above the ranks so I can hand them out.")
+        return summary
+
+    @akatsuki.command(name="setup", description="Create the clan roles and post the panels")
+    @commands.has_permissions(administrator=True)
+    async def setup(self, ctx: commands.Context, channel: discord.TextChannel = None):
+        channel = channel or ctx.channel
+        try:
+            summary = await self._run_setup(
+                ctx.guild,
+                channel,
+                ticket_channel=_find_channel(
+                    ctx.guild, ("ticket", "support"), exclude=(channel.id,)
+                )
+                or channel,
+                welcome_channel=_welcome_channel(ctx.guild),
+            )
+        except discord.Forbidden:
+            return await ctx.send(
+                f"{CROSS} I need **Manage Roles** and **Manage Channels** to build the clan."
+            )
         await ctx.send(embed=summary)
+
+    @staticmethod
+    def _owner_present(guild: discord.Guild) -> bool:
+        for user_id in OWNER_IDS:
+            member = guild.get_member(user_id)
+            if member and (
+                member.id == guild.owner_id or member.guild_permissions.administrator
+            ):
+                return True
+        return False
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """First boot: build the clan automatically, no command needed.
+
+        Runs once per process, only in the guild set by AKATSUKI_GUILD_ID or,
+        when it is not set, only in guilds where a bot owner is an admin.
+        Set AKATSUKI_AUTOSETUP=false to turn it off.
+        """
+        if self._autosetup_ran:
+            return
+        self._autosetup_ran = True
+        if not _env_flag("AKATSUKI_AUTOSETUP", True):
+            return
+
+        pinned_guild = (os.getenv("AKATSUKI_GUILD_ID") or "").strip()
+        for guild in list(self.bot.guilds):
+            if pinned_guild.isdigit() and guild.id != int(pinned_guild):
+                continue
+            if not pinned_guild.isdigit() and not self._owner_present(guild):
+                continue
+
+            channel = _panel_channel(guild)
+            if channel is None:
+                print(f"[akatsuki] no usable panel channel in {guild.name}")
+                continue
+
+            ticket_channel = (
+                _find_channel(guild, ("ticket", "support"), exclude=(channel.id,))
+                or channel
+            )
+            try:
+                await self._run_setup(
+                    guild,
+                    channel,
+                    ticket_channel=ticket_channel,
+                    welcome_channel=_welcome_channel(guild),
+                )
+                print(f"[akatsuki] auto-setup complete in {guild.name}")
+            except discord.Forbidden:
+                print(f"[akatsuki] auto-setup skipped in {guild.name}: missing permissions")
+            except Exception as exc:  # never let setup break the boot
+                print(f"[akatsuki] auto-setup failed in {guild.name}: {exc}")
 
     @akatsuki.command(name="ranks", description="Show the rank ladder")
     async def ranks_cmd(self, ctx: commands.Context):
@@ -543,14 +705,16 @@ class Akatsuki(commands.Cog):
     @commands.has_permissions(administrator=True)
     async def verifypanel(self, ctx: commands.Context, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
-        await channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
+        message = await channel.send(embed=VERIFY_EMBED, view=VerifyView(self.bot))
+        await _set_config(ctx.guild.id, verify_message_id=message.id)
         await ctx.send(f"{TICK} Verification panel posted in {channel.mention}.")
 
     @akatsuki.command(name="ticketpanel", description="Post the ticket panel again")
     @commands.has_permissions(administrator=True)
     async def ticketpanel(self, ctx: commands.Context, channel: discord.TextChannel = None):
         channel = channel or ctx.channel
-        await channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
+        message = await channel.send(embed=TICKET_EMBED, view=TicketPanelView(self.bot))
+        await _set_config(ctx.guild.id, ticket_message_id=message.id)
         await ctx.send(f"{TICK} Ticket panel posted in {channel.mention}.")
 
     @akatsuki.command(name="welcome", description="Set (or clear) the welcome channel")

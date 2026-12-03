@@ -1308,7 +1308,15 @@ class Akatsuki(commands.Cog):
         if url is None:
             config = await _get_config(ctx.guild.id)
             current = _banner_url(config, ctx.guild)
-            return await ctx.send(f"{INFO} Current welcome banner: {current or '`none`'}")
+            if not current:
+                return await ctx.send(
+                    f"{INFO} No welcome banner — send `>akatsuki banner <image url>`."
+                )
+            return await ctx.send(
+                f"{INFO} Current welcome banner: {current}\n"
+                f"{ZARROW} This is what a new member sees:",
+                embed=self._welcome_embed(ctx.author, config),
+            )
 
         if url.lower() in ("off", "clear", "none"):
             await _set_config(ctx.guild.id, banner_url="-")
@@ -1320,7 +1328,12 @@ class Akatsuki(commands.Cog):
             )
 
         await _set_config(ctx.guild.id, banner_url=url)
-        await ctx.send(f"{TICK} Welcome banner set.")
+        config = await _get_config(ctx.guild.id)
+        note = "" if _banner_url(config, ctx.guild) else " (the image did not load)"
+        await ctx.send(
+            f"{TICK} Welcome banner set{note}.",
+            embed=self._welcome_embed(ctx.author, config),
+        )
 
     @akatsuki.command(name="logs", description="Wire every log type to the #logs channel")
     @commands.has_permissions(administrator=True)
@@ -1351,18 +1364,8 @@ class Akatsuki(commands.Cog):
         else:
             await ctx.send(f"{TICK} Welcome messages are now off.")
 
-    @commands.Cog.listener()
-    async def on_member_join(self, member: discord.Member):
-        if member.bot:
-            return
-        config = await _get_config(member.guild.id)
-        channel_id = config["welcome_channel_id"]
-        if not channel_id:
-            return
-        channel = member.guild.get_channel(channel_id)
-        if channel is None:
-            return
-
+    def _welcome_embed(self, member: discord.Member, config: dict) -> discord.Embed:
+        """The welcome card, shared by real joins and the `>akatsuki banner` preview."""
         rules_channel = _find_channel(member.guild, RULES_HINTS)
         rules_hint = rules_channel.mention if rules_channel else "the rules channel"
 
@@ -1386,6 +1389,21 @@ class Akatsuki(commands.Cog):
             text=f"{BRAND_NAME} Clan · welcome home",
             icon_url=member.guild.icon.url if member.guild.icon else None,
         )
+        return embed
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member):
+        if member.bot:
+            return
+        config = await _get_config(member.guild.id)
+        channel_id = config["welcome_channel_id"]
+        if not channel_id:
+            return
+        channel = member.guild.get_channel(channel_id)
+        if channel is None:
+            return
+
+        embed = self._welcome_embed(member, config)
 
         try:
             await channel.send(content=member.mention, embed=embed)

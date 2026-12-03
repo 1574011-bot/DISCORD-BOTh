@@ -454,11 +454,11 @@ class ControlPanelView(LayoutView):
         )
         self.add_item(container)
 
-        b_limit = ui.Button(label="LIMIT", style=discord.ButtonStyle.blurple, custom_id="j2c:limit", emoji="<:ztimer:1571193061567103126>")
+        b_limit = ui.Button(label="LIMIT", style=discord.ButtonStyle.danger, custom_id="j2c:limit", emoji="<:ztimer:1571193061567103126>")
         b_limit.callback = self.set_limit
-        b_privacy = ui.Button(label="PRIVACY", style=discord.ButtonStyle.blurple, custom_id="j2c:privacy", emoji="<:lock:1571192761170788475>")
+        b_privacy = ui.Button(label="PRIVACY", style=discord.ButtonStyle.danger, custom_id="j2c:privacy", emoji="<:lock:1571192761170788475>")
         b_privacy.callback = self.toggle_privacy
-        b_thread = ui.Button(label="THREAD", style=discord.ButtonStyle.blurple, custom_id="j2c:thread", emoji="<:zmsg:1571192978461036565>")
+        b_thread = ui.Button(label="THREAD", style=discord.ButtonStyle.danger, custom_id="j2c:thread", emoji="<:zmsg:1571192978461036565>")
         b_thread.callback = self.create_thread
         b_untrust = ui.Button(label="UNTRUST", style=discord.ButtonStyle.danger, custom_id="j2c:untrust", emoji="<:zcross:1571192938698907779>")
         b_untrust.callback = self.untrust

@@ -22,12 +22,14 @@ One command builds the whole clan layer:
 from __future__ import annotations
 
 import asyncio
+import io
 import math
 import os
+from datetime import datetime, timezone
 
 import aiosqlite
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from utils.config import BRAND_NAME, OWNER_IDS
 from utils.emoji import (
@@ -72,6 +74,8 @@ from utils.emoji import (
 from .j2c import ControlPanelView
 from .logging import LOG_CATEGORIES
 
+CLAN_INVITE = "https://discord.gg/Q2tB8xHuTD"
+
 DB_PATH = "db/akatsuki.db"
 LEVELING_DB = "db/leveling.db"
 BANNER_FILE = os.path.join(
@@ -97,6 +101,51 @@ CLAN_ROLES = [
 PING_ROLES = ["🔔 Announcements", "🎉 Events", "☕ Java", "📱 Bedrock"]
 
 STAFF_ROLE_NAMES = ["👑 Leader", "🩸 Co-Leader", "🛡 Moderator"]
+
+# one channel per log type — no more "everything in #logs"
+LOG_CHANNEL_NAMES = {
+    "message_events": ("logs-messages", "Message edits, deletes and bulk deletes"),
+    "join_leave_events": ("logs-members", "Joins, leaves and nickname changes"),
+    "member_moderation": ("logs-moderation", "Bans, kicks, timeouts and warnings"),
+    "voice_events": ("logs-voice", "Voice join, leave and move"),
+    "channel_events": ("logs-channels", "Channel and permission changes"),
+    "role_events": ("logs-roles", "Role create, delete, update and member roles"),
+    "emoji_events": ("logs-emojis", "Emoji and sticker changes"),
+    "reaction_events": ("logs-reactions", "Reactions added and removed"),
+    "system_events": ("logs-system", "Bot and server settings"),
+}
+
+SELF_ROLE_GROUPS = [
+    {
+        "key": "platform",
+        "title": "🎮 Platform",
+        "description": "Which version do you play on? You can pick **both**.",
+        "placeholder": "Pick Java, Bedrock, or both…",
+        "max_values": 2,
+        "options": [("🟩", "Java", "☕ Java"), ("🟦", "Bedrock", "📱 Bedrock")],
+    },
+    {
+        "key": "identity",
+        "title": "🪪 Identity",
+        "description": "So the clan knows how to talk to you. Pick the one that fits.",
+        "placeholder": "Pick one…",
+        "max_values": 1,
+        "options": [
+            ("👦", "Boy", "Boy"),
+            ("👧", "Girl", "Girl"),
+            ("🏳️‍🌈", "Gay", "Gay"),
+            ("💜", "Bi", "Bi"),
+        ],
+    },
+    {
+        "key": "age",
+        "title": "🔞 Age group",
+        "description": "Age group only — we never ask for your birthday.",
+        "placeholder": "Pick one…",
+        "max_values": 1,
+        "options": [("🔞", "+18", "+18"), ("🧒", "-18", "-18")],
+    },
+]
 
 VERIFY_EMBED = discord.Embed(
     title=f"{ZCROSS} AKATSUKI CLAN — RULES",
@@ -248,6 +297,19 @@ TICKET_EMBED.add_field(
     value="A report never leaves the staff channel. No public call-outs, no retaliation, no drama.",
     inline=False,
 )
+TICKET_EMBED.add_field(
+    name=f"{HANDSHAKE} Claim",
+    value="A staff member claims the ticket first, so you always know who is handling it.",
+    inline=False,
+)
+TICKET_EMBED.add_field(
+    name=f"{STAR} After we close",
+    value=(
+        "You get a DM with the transcript and five stars to rate the support. "
+        "The average is shown on the staff ticket board."
+    ),
+    inline=False,
+)
 TICKET_EMBED.set_footer(text=f"{BRAND_NAME} Clan · private support")
 
 
@@ -282,11 +344,28 @@ async def _init_db() -> None:
             ("verify_channel_id", "INTEGER"),
             ("ticket_channel_id", "INTEGER"),
             ("banner_url", "TEXT"),
+            ("roles_channel_id", "INTEGER"),
+            ("top_channel_id", "INTEGER"),
+            ("top_message_id", "INTEGER"),
+            ("tickets_channel_id", "INTEGER"),
+            ("tickets_message_id", "INTEGER"),
         ):
             if column not in columns:
                 await db.execute(
                     f"ALTER TABLE akatsuki_config ADD COLUMN {column} {sql_type}"
                 )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ticket_ratings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER,
+                ticket TEXT,
+                user_id INTEGER,
+                stars INTEGER,
+                created_at TEXT
+            )
+            """
+        )
         await db.commit()
     _db_ready = True
 
@@ -296,7 +375,9 @@ async def _get_config(guild_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT welcome_channel_id, verified_role_id, verify_message_id, "
-            "ticket_message_id, verify_channel_id, ticket_channel_id, banner_url "
+            "ticket_message_id, verify_channel_id, ticket_channel_id, banner_url, "
+            "roles_channel_id, top_channel_id, top_message_id, tickets_channel_id, "
+            "tickets_message_id "
             "FROM akatsuki_config WHERE guild_id = ?",
             (guild_id,),
         ) as cursor:
@@ -310,6 +391,11 @@ async def _get_config(guild_id: int) -> dict:
             "verify_channel_id": None,
             "ticket_channel_id": None,
             "banner_url": None,
+            "roles_channel_id": None,
+            "top_channel_id": None,
+            "top_message_id": None,
+            "tickets_channel_id": None,
+            "tickets_message_id": None,
         }
     return {
         "welcome_channel_id": row[0],
@@ -319,6 +405,11 @@ async def _get_config(guild_id: int) -> dict:
         "verify_channel_id": row[4],
         "ticket_channel_id": row[5],
         "banner_url": row[6],
+        "roles_channel_id": row[7],
+        "top_channel_id": row[8],
+        "top_message_id": row[9],
+        "tickets_channel_id": row[10],
+        "tickets_message_id": row[11],
     }
 
 
@@ -420,6 +511,20 @@ def _banner_url(config: dict | None, guild: discord.Guild | None = None) -> str 
     return None
 
 
+def _banner_custom(config: dict | None) -> str | None:
+    """A banner the admin set by hand; the bundled PNG is safer otherwise."""
+    value = ((config or {}).get("banner_url") or "").strip()
+    if value == "-":
+        return None
+    if not value:
+        value = (os.getenv("AKATSUKI_BANNER_URL") or "").strip()
+    if value.startswith("https://cdn.discordapp.com/attachments/") and value.split(
+        "?"
+    )[0].endswith("/akatsuki_banner.png"):
+        return None  # old upload — use the file that ships with the bot
+    return value or None
+
+
 def _staff_roles(guild: discord.Guild) -> list[discord.Role]:
     roles = []
     for name in STAFF_ROLE_NAMES:
@@ -449,6 +554,59 @@ def _has_staff_power(member: discord.Member) -> bool:
     if member.guild_permissions.administrator or member.guild_permissions.manage_channels:
         return True
     return bool(set(_staff_roles(member.guild)) & set(member.roles))
+
+
+TICKET_MARKER = "akatsuki-ticket:"
+
+
+def _ticket_topic(creator_id: int, number: int, claimed_by: int = 0) -> str:
+    return f"{TICKET_MARKER}{creator_id}:{claimed_by}:{number}"
+
+
+def _parse_ticket_topic(topic: str | None) -> dict | None:
+    if not topic or not topic.startswith(TICKET_MARKER):
+        return None
+    parts = topic[len(TICKET_MARKER):].split(":")
+    try:
+        creator = int(parts[0])
+    except (ValueError, IndexError):
+        return None
+    claimed = number = 0
+    if len(parts) > 1:
+        try:
+            claimed = int(parts[1])
+        except ValueError:
+            claimed = 0
+    if len(parts) > 2:
+        try:
+            number = int(parts[2])
+        except ValueError:
+            number = 0
+    return {"creator": creator, "claimed": claimed, "number": number}
+
+
+async def _ticket_transcript(channel: discord.TextChannel) -> str:
+    """Plain-text transcript of a ticket channel."""
+    lines = [f"Transcript — #{channel.name} — {channel.guild.name}", ""]
+    async for message in channel.history(limit=None, oldest_first=True):
+        lines.append(
+            f"[{message.created_at:%Y-%m-%d %H:%M}] "
+            f"{message.author} ({message.author.id}): {message.clean_content}"
+        )
+        for attachment in message.attachments:
+            lines.append(f"    [file] {attachment.url}")
+        for embed in message.embeds:
+            if embed.title or embed.description:
+                lines.append(
+                    f"    [embed] {embed.title or ''} — {embed.description or ''}"
+                )
+        if not message.content and not message.attachments and not message.embeds:
+            lines.append(f"[{message.created_at:%Y-%m-%d %H:%M}] {message.author}: (system message)")
+    return "\n".join(lines)
+
+
+def _level_for(xp: int) -> int:
+    return int(math.sqrt(max(0, xp) / 100))
 
 
 class VerifyView(discord.ui.View):
@@ -527,15 +685,25 @@ class TicketPanelView(discord.ui.View):
                 "This only works inside the server.", ephemeral=True
             )
 
-        marker = f"akatsuki-ticket:{interaction.user.id}"
-        existing = discord.utils.get(guild.text_channels, topic=marker)
-        if existing:
-            return await interaction.response.send_message(
-                f"{CROSS} You already have a ticket open: {existing.mention}",
-                ephemeral=True,
-            )
+        # one open ticket per member
+        for existing_channel in guild.text_channels:
+            existing_info = _parse_ticket_topic(existing_channel.topic)
+            if existing_info and existing_info["creator"] == interaction.user.id:
+                return await interaction.response.send_message(
+                    f"{CROSS} You already have a ticket open: {existing_channel.mention}",
+                    ephemeral=True,
+                )
 
         await interaction.response.defer(ephemeral=True, thinking=True)
+
+        numbers = [
+            info["number"]
+            for info in (
+                _parse_ticket_topic(channel.topic) for channel in guild.text_channels
+            )
+            if info
+        ]
+        number = 1 + max(numbers or [0])
 
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -569,11 +737,11 @@ class TicketPanelView(discord.ui.View):
         safe_name = "".join(c for c in interaction.user.name.lower() if c.isalnum() or c == "-")
         try:
             channel = await guild.create_text_channel(
-                name=f"ticket-{safe_name or interaction.user.id}",
+                name=f"ticket-{number:04d}-{safe_name or interaction.user.id}",
                 category=category,
                 overwrites=overwrites,
-                topic=marker,
-                reason=f"Akatsuki ticket opened by {interaction.user}",
+                topic=_ticket_topic(interaction.user.id, number),
+                reason=f"Akatsuki ticket #{number:04d} opened by {interaction.user}",
             )
         except discord.Forbidden:
             return await interaction.followup.send(
@@ -582,26 +750,125 @@ class TicketPanelView(discord.ui.View):
 
         pings = " ".join(role.mention for role in _staff_roles(guild))
         embed = discord.Embed(
-            title="🎫 Akatsuki Support",
+            title=f"🎫 Akatsuki Support · #{number:04d}",
             description=(
                 f"Welcome {interaction.user.mention}.\n\n"
                 "Describe your problem with as much detail as you can "
                 "(screenshots and usernames help).\n\n"
-                "A member of the staff will answer here. Click **Close** when you are done."
+                "A member of the staff will **claim** this ticket, then answer here. "
+                "Press **Close** when you are done — you will get the transcript and "
+                "a rating by DM."
             ),
             color=0xFF0000,
         )
-        embed.set_footer(text=f"{BRAND_NAME} Clan · private ticket")
-        await channel.send(content=pings or None, embed=embed, view=TicketActionsView(self.bot))
-        await interaction.followup.send(f"{TICK} Your ticket is ready: {channel.mention}", ephemeral=True)
+        embed.add_field(name="Opened by", value=interaction.user.mention, inline=True)
+        embed.add_field(name="Status", value="🕓 unclaimed", inline=True)
+        embed.set_footer(text=f"{BRAND_NAME} Clan · private ticket · transcript kept")
+        await channel.send(
+            content=pings or None, embed=embed, view=TicketActionsView(self.bot)
+        )
+        await interaction.followup.send(
+            f"{TICK} Your ticket is ready: {channel.mention}", ephemeral=True
+        )
+        cog = self.bot.get_cog("Akatsuki")
+        if cog is not None:
+            asyncio.create_task(cog._refresh_ticket_board(guild))
 
 
 class TicketActionsView(discord.ui.View):
-    """Persistent controls inside a ticket channel."""
+    """Claim / transcript / close — persistent across restarts."""
 
     def __init__(self, bot: commands.Bot):
         super().__init__(timeout=None)
         self.bot = bot
+
+    @staticmethod
+    def _info(interaction: discord.Interaction) -> dict | None:
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel):
+            return None
+        return _parse_ticket_topic(channel.topic)
+
+    @discord.ui.button(
+        label="Claim",
+        emoji="🙋",
+        style=discord.ButtonStyle.danger,
+        custom_id="akatsuki_ticket_claim",
+    )
+    async def claim(self, interaction: discord.Interaction, button: discord.ui.Button):
+        info = self._info(interaction)
+        if info is None:
+            return await interaction.response.send_message(
+                f"{CROSS} This is not a ticket channel.", ephemeral=True
+            )
+        if not _has_staff_power(interaction.user):
+            return await interaction.response.send_message(
+                f"{CROSS} Only staff can claim a ticket.", ephemeral=True
+            )
+        if info["claimed"]:
+            return await interaction.response.send_message(
+                f"{CROSS} This ticket is already claimed by <@{info['claimed']}>.",
+                ephemeral=True,
+            )
+        try:
+            await interaction.channel.edit(
+                topic=_ticket_topic(
+                    info["creator"], info["number"], interaction.user.id
+                )
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            return await interaction.response.send_message(
+                f"{CROSS} I can't edit this channel.", ephemeral=True
+            )
+        await interaction.response.send_message(
+            f"🙋 {interaction.user.mention} claimed this ticket."
+        )
+        cog = self.bot.get_cog("Akatsuki")
+        if cog is not None:
+            log = await cog._ticket_log_channel(interaction.guild)
+            if log is not None:
+                embed = discord.Embed(
+                    title="🙋 Ticket claimed",
+                    description=(
+                        f"{interaction.channel.mention} · <@{info['creator']}> "
+                        f"→ claimed by {interaction.user.mention}"
+                    ),
+                    color=0xFF0000,
+                )
+                try:
+                    await log.send(embed=embed)
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+            await cog._refresh_ticket_board(interaction.guild)
+
+    @discord.ui.button(
+        label="Transcript",
+        emoji="📄",
+        style=discord.ButtonStyle.danger,
+        custom_id="akatsuki_ticket_transcript",
+    )
+    async def transcript(self, interaction: discord.Interaction, button: discord.ui.Button):
+        info = self._info(interaction)
+        allowed = info is not None and (
+            interaction.user.id == info["creator"]
+            or _has_staff_power(interaction.user)
+        )
+        if not allowed:
+            return await interaction.response.send_message(
+                f"{CROSS} Only the author or staff can pull the transcript.",
+                ephemeral=True,
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        text = await _ticket_transcript(interaction.channel)
+        file = discord.File(
+            io.BytesIO(text.encode()),
+            filename=f"transcript-{interaction.channel.name}.txt",
+        )
+        await interaction.followup.send(
+            f"📄 Transcript of {interaction.channel.mention}:",
+            file=file,
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Close",
@@ -610,29 +877,127 @@ class TicketActionsView(discord.ui.View):
         custom_id="akatsuki_ticket_close",
     )
     async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
-        channel = interaction.channel
-        creator_id = None
-        if isinstance(channel, discord.TextChannel) and channel.topic:
-            if channel.topic.startswith("akatsuki-ticket:"):
-                try:
-                    creator_id = int(channel.topic.split(":", 1)[1])
-                except ValueError:
-                    creator_id = None
-
-        allowed = interaction.user.id == creator_id or _has_staff_power(interaction.user)
-        if not allowed:
+        info = self._info(interaction)
+        if info is None:
             return await interaction.response.send_message(
-                f"{CROSS} Only the ticket author or the staff can close it.", ephemeral=True
+                f"{CROSS} This is not a ticket channel.", ephemeral=True
+            )
+        if interaction.user.id != info["creator"] and not _has_staff_power(
+            interaction.user
+        ):
+            return await interaction.response.send_message(
+                f"{CROSS} Only the author or staff can close it.", ephemeral=True
             )
 
         await interaction.response.send_message(
-            f"🔒 Closing this ticket in 5 seconds — thanks for reaching out."
+            "🔒 Closing in 5 seconds — the transcript and a rating request are on the way."
         )
+        channel = interaction.channel
+        guild = interaction.guild
+        cog = self.bot.get_cog("Akatsuki")
+        text = await _ticket_transcript(channel)
+        filename = f"transcript-{channel.name}.txt"
+
+        if cog is not None:
+            log = await cog._ticket_log_channel(guild)
+            if log is not None:
+                embed = discord.Embed(
+                    title=f"🔒 Ticket #{info['number']:04d} closed",
+                    description=(
+                        f"Owner: <@{info['creator']}>\n"
+                        f"Closed by: {interaction.user.mention}\n"
+                        f"Claimed by: "
+                        + (f"<@{info['claimed']}>" if info["claimed"] else "*unclaimed*")
+                    ),
+                    color=0xFF0000,
+                )
+                try:
+                    await log.send(
+                        embed=embed,
+                        file=discord.File(
+                            io.BytesIO(text.encode()), filename=filename
+                        ),
+                    )
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+
+        creator = guild.get_member(info["creator"])
+        if creator is None:
+            try:
+                creator = await self.bot.fetch_user(info["creator"])
+            except (discord.NotFound, discord.HTTPException):
+                creator = None
+        if creator is not None:
+            dm = discord.Embed(
+                title=f"🔒 Ticket #{info['number']:04d} closed",
+                description=(
+                    f"Thanks for reaching out to **{guild.name}**.\n\n"
+                    "Your transcript is attached below.\n\n"
+                    "**How was the support?** Tap a star — it takes one second and "
+                    "helps the staff a lot."
+                ),
+                color=0xFF0000,
+            )
+            dm.set_footer(text=f"{BRAND_NAME} Clan · support rating")
+            try:
+                await creator.send(
+                    embed=dm,
+                    file=discord.File(io.BytesIO(text.encode()), filename=filename),
+                    view=RatingView(guild.id, str(info["number"])),
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                pass  # closed DMs — nothing we can do
+
         await asyncio.sleep(5)
         try:
-            await channel.delete(reason=f"Akatsuki ticket closed by {interaction.user}")
+            await channel.delete(
+                reason=f"Akatsuki ticket closed by {interaction.user}"
+            )
         except (discord.Forbidden, discord.NotFound):
             pass
+        if cog is not None:
+            await cog._refresh_ticket_board(guild)
+
+
+class SelfRoleView(discord.ui.View):
+    """One select per role group; roles are added and removed in place."""
+
+    def __init__(self, cog: "Akatsuki", group: dict):
+        super().__init__(timeout=None)
+        self.cog = cog
+        self.group = group
+        select = discord.ui.Select(
+            placeholder=group["placeholder"],
+            min_values=0,
+            max_values=group["max_values"],
+            options=[
+                discord.SelectOption(label=label, value=role_name, emoji=emoji)
+                for emoji, label, role_name in group["options"]
+            ],
+            custom_id=f"akatsuki_selfrole:{group['key']}",
+        )
+        select.callback = self._selected
+        self.add_item(select)
+
+    async def _selected(self, interaction: discord.Interaction):
+        await self.cog._apply_self_roles(
+            interaction, self.group["key"], list(interaction.data.get("values") or [])
+        )
+
+
+class RatingView(discord.ui.View):
+    """Five red stars sent by DM after a ticket is closed."""
+
+    def __init__(self, guild_id: int, ticket: str):
+        super().__init__(timeout=None)
+        for stars in range(1, 6):
+            self.add_item(
+                discord.ui.Button(
+                    label=f"{stars} ★",
+                    style=discord.ButtonStyle.danger,
+                    custom_id=f"akatsuki_rate:{guild_id}:{ticket}:{stars}",
+                )
+            )
 
 
 class Akatsuki(commands.Cog):
@@ -650,6 +1015,101 @@ class Akatsuki(commands.Cog):
         self.bot.add_view(VerifyView(self.bot))
         self.bot.add_view(TicketPanelView(self.bot))
         self.bot.add_view(TicketActionsView(self.bot))
+        for group in SELF_ROLE_GROUPS:
+            self.bot.add_view(SelfRoleView(self, group))
+        self.top_board.start()
+        self.ticket_board.start()
+
+    def cog_unload(self):
+        self.top_board.cancel()
+        self.ticket_board.cancel()
+
+    # ── background boards ─────────────────────────────────────────────────
+
+    @tasks.loop(minutes=10)
+    async def top_board(self):
+        for guild in list(self.bot.guilds):
+            try:
+                await self._refresh_top(guild)
+            except Exception:
+                pass
+
+    @top_board.before_loop
+    async def _before_top_board(self):
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(minutes=5)
+    async def ticket_board(self):
+        for guild in list(self.bot.guilds):
+            try:
+                await self._refresh_ticket_board(guild)
+            except Exception:
+                pass
+
+    @ticket_board.before_loop
+    async def _before_ticket_board(self):
+        await self.bot.wait_until_ready()
+
+    # ── ratings ───────────────────────────────────────────────────────────
+
+    async def _store_rating(
+        self, guild_id: int, ticket: str, user_id: int, stars: int
+    ) -> None:
+        await _init_db()
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "INSERT INTO ticket_ratings (guild_id, ticket, user_id, stars, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    guild_id,
+                    ticket,
+                    user_id,
+                    stars,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            await db.commit()
+
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            return
+        log = await self._ticket_log_channel(guild)
+        if log is not None:
+            embed = discord.Embed(
+                title=f"{STAR} New rating — {stars}/5",
+                description=f"Ticket **#{ticket}** · rated by <@{user_id}>",
+                color=0xFF0000,
+            )
+            try:
+                await log.send(embed=embed)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+        await self._refresh_ticket_board(guild)
+
+    @commands.Cog.listener()
+    async def on_interaction(self, interaction: discord.Interaction):
+        if interaction.type is not discord.InteractionType.component:
+            return
+        custom_id = (interaction.data or {}).get("custom_id", "")
+        if not custom_id.startswith("akatsuki_rate:"):
+            return
+        try:
+            _, raw_guild, ticket, raw_stars = custom_id.split(":")
+            guild_id, stars = int(raw_guild), int(raw_stars)
+        except ValueError:
+            return
+        await self._store_rating(guild_id, ticket, interaction.user.id, stars)
+        try:
+            await interaction.response.send_message(
+                f"{STAR} Thanks — **{stars}/5** recorded. It helps the staff a lot.",
+                ephemeral=True,
+            )
+        except discord.HTTPException:
+            pass
+        try:
+            await interaction.message.edit(view=None)
+        except (discord.Forbidden, discord.HTTPException):
+            pass
 
     # ── helpers ───────────────────────────────────────────────────────────
 
@@ -744,32 +1204,14 @@ class Akatsuki(commands.Cog):
         return f"{join_channel.mention} · panel in {panel.mention}"
 
     async def _ensure_banner(self, guild: discord.Guild) -> str | None:
-        """Upload the clan banner once and reuse Discord's own CDN link."""
-        config = await _get_config(guild.id)
-        current = config.get("banner_url") or ""
-        if current.startswith("https://cdn.discordapp.com/attachments/"):
-            return current
-        if current == "-" or not os.path.exists(BANNER_FILE):
-            return None
-
-        channel = _find_channel(guild, ("logs", "log")) or _find_channel(
-            guild, ("welcome", "bienvenue")
+        """The banner ships inside the deploy, so it can never 404."""
+        if not os.path.exists(BANNER_FILE):
+            return "`assets/akatsuki_banner.png` is missing from this deploy"
+        size = os.path.getsize(BANNER_FILE) // 1024
+        return (
+            "`akatsuki_banner.png` is attached to every welcome card "
+            f"({size} KB) — no CDN link that can break"
         )
-        if channel is None:
-            return None
-
-        try:
-            message = await channel.send(
-                f"{ZPLUS} **{BRAND_NAME} banner** — used by the welcome card. "
-                "Do not delete this message, the welcome image would break.",
-                file=discord.File(BANNER_FILE, filename="akatsuki_banner.png"),
-            )
-        except (discord.Forbidden, discord.HTTPException):
-            return None
-
-        url = message.attachments[0].url
-        await _set_config(guild.id, banner_url=url)
-        return url
 
     async def _post_panel(
         self,
@@ -817,8 +1259,370 @@ class Akatsuki(commands.Cog):
         )
         return "posted", message.jump_url
 
+    # ── self roles ────────────────────────────────────────────────────────
+
+    async def _setup_roles(self, guild: discord.Guild) -> str:
+        """#roles with one panel per group, locked behind ✅ Verified."""
+        for group in SELF_ROLE_GROUPS:
+            for _, _, role_name in group["options"]:
+                await self._ensure_role(guild, role_name, None)
+
+        category = discord.utils.get(guild.categories, name="🎭・ROLES")
+        if category is None:
+            category = await guild.create_category(
+                "🎭・ROLES", reason=f"{BRAND_NAME} setup"
+            )
+        channel = discord.utils.get(guild.text_channels, name="roles")
+        if channel is None:
+            channel = await guild.create_text_channel(
+                "roles",
+                category=category,
+                topic="Self roles — pick what fits you, it saves instantly",
+                reason=f"{BRAND_NAME} setup",
+            )
+
+        verified = await _resolve_verified_role(guild)
+        await channel.set_permissions(
+            guild.default_role, view_channel=False, send_messages=False
+        )
+        if verified is not None:
+            await channel.set_permissions(
+                verified, view_channel=True, send_messages=False
+            )
+        me = guild.me
+        if me is not None:
+            await channel.set_permissions(
+                me,
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_messages=True,
+            )
+
+        # keep the existing panels: edit them in place, post the missing ones
+        existing: dict[str, discord.Message] = {}
+        if me is not None:
+            async for message in channel.history(limit=50):
+                if message.author.id != me.id:
+                    continue
+                for embed in message.embeds:
+                    footer = embed.footer.text or ""
+                    if not footer.startswith("self-roles"):
+                        continue
+                    key = footer.split(":", 1)[1].split(" ", 1)[0] if ":" in footer else ""
+                    if key in {group["key"] for group in SELF_ROLE_GROUPS}:
+                        existing[key] = message
+                    else:
+                        try:
+                            await message.delete()
+                        except (discord.Forbidden, discord.HTTPException):
+                            pass
+                    break
+
+        for group in SELF_ROLE_GROUPS:
+            embed = discord.Embed(
+                title=group["title"],
+                description=group["description"],
+                color=0xFF0000,
+            )
+            embed.set_footer(
+                text=f"self-roles:{group['key']} · pick or un-pick, it saves instantly"
+            )
+            view = SelfRoleView(self, group)
+            message = existing.get(group["key"])
+            if message is not None:
+                try:
+                    await message.edit(embed=embed, view=view)
+                    continue
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+            await channel.send(embed=embed, view=view)
+
+        await _set_config(guild.id, roles_channel_id=channel.id)
+        return f"{len(SELF_ROLE_GROUPS)} panels in {channel.mention} — hidden until ✅ Verified"
+
+    async def _apply_self_roles(
+        self, interaction: discord.Interaction, key: str, values: list[str]
+    ) -> None:
+        guild = interaction.guild
+        group = next((g for g in SELF_ROLE_GROUPS if g["key"] == key), None)
+        if guild is None or group is None:
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        member = interaction.user
+        added, removed, failed = [], [], []
+        for _, label, role_name in group["options"]:
+            role = discord.utils.get(guild.roles, name=role_name)
+            if role is None:
+                failed.append(f"{label} (role missing)")
+                continue
+            if guild.me is not None and role >= guild.me.top_role:
+                failed.append(f"{label} (above my role)")
+                continue
+            try:
+                if role_name in values:
+                    if role not in member.roles:
+                        await member.add_roles(role, reason="Akatsuki self-role")
+                        added.append(label)
+                elif role in member.roles:
+                    await member.remove_roles(role, reason="Akatsuki self-role")
+                    removed.append(label)
+            except (discord.Forbidden, discord.HTTPException):
+                failed.append(label)
+
+        lines = []
+        if added:
+            lines.append(f"{TICK} Added: **{', '.join(added)}**")
+        if removed:
+            lines.append(f"{CROSS} Removed: **{', '.join(removed)}**")
+        if failed:
+            lines.append(f"{WARNING} Could not change: {', '.join(failed)}")
+        await interaction.followup.send(
+            "\n".join(lines) or "No change — pick an option first.", ephemeral=True
+        )
+
+    # ── leaderboard ───────────────────────────────────────────────────────
+
+    async def _top_embed(self, guild: discord.Guild) -> discord.Embed:
+        rows: list[tuple[int, int, int]] = []
+        if os.path.exists(LEVELING_DB):
+            async with aiosqlite.connect(LEVELING_DB) as db:
+                async with db.execute(
+                    "SELECT user_id, xp, messages FROM user_xp "
+                    "WHERE guild_id = ? ORDER BY xp DESC LIMIT 10",
+                    (guild.id,),
+                ) as cursor:
+                    rows = await cursor.fetchall()
+
+        embed = discord.Embed(title=f"{STAR} Akatsuki leaderboard", color=0xFF0000)
+        if not rows:
+            embed.description = "No XP yet — chat to get on the board."
+            embed.set_footer(text="Updates automatically · chat to climb")
+            return embed
+
+        top = rows[0]
+        top_member = guild.get_member(top[0])
+        top_name = top_member.mention if top_member else f"<@{top[0]}>"
+        embed.description = (
+            f"{LEVEL_UP} **#1 of the clan** — {top_name}\n"
+            f"Level **{_level_for(top[1])}** · **{top[1]:,}** XP · {top[2]:,} messages"
+        )
+        if top_member is not None:
+            embed.set_thumbnail(url=top_member.display_avatar.url)
+
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        lines = []
+        for index, (user_id, xp, _messages) in enumerate(rows[:10], 1):
+            member = guild.get_member(user_id)
+            name = member.mention if member else f"<@{user_id}>"
+            badge = medals.get(index, f"`#{index}`")
+            lines.append(f"{badge} {name} — level **{_level_for(xp)}** · **{xp:,}** XP")
+        embed.add_field(name="Top 10", value="\n".join(lines), inline=False)
+        embed.set_footer(text="Updates automatically · chat to climb")
+        return embed
+
+    async def _refresh_top(self, guild: discord.Guild) -> None:
+        config = await _get_config(guild.id)
+        if not config["top_channel_id"] or not config["top_message_id"]:
+            return
+        channel = guild.get_channel(config["top_channel_id"])
+        if not isinstance(channel, discord.TextChannel):
+            return
+        try:
+            message = await channel.fetch_message(config["top_message_id"])
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return
+        try:
+            await message.edit(embed=await self._top_embed(guild))
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    async def _setup_top_channel(self, guild: discord.Guild) -> str:
+        anchor = _panel_channel(guild)
+        category = anchor.category if anchor is not None else None
+        channel = discord.utils.get(guild.text_channels, name="top")
+        if channel is None:
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                guild.me: discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, read_message_history=True
+                ),
+            }
+            verified = await _resolve_verified_role(guild)
+            if verified is not None:
+                overwrites[verified] = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=False
+                )
+            channel = await guild.create_text_channel(
+                "top",
+                category=category,
+                overwrites=overwrites,
+                topic="Akatsuki leaderboard — top members by XP, updated automatically",
+                reason=f"{BRAND_NAME} setup",
+            )
+
+        embed = await self._top_embed(guild)
+        config = await _get_config(guild.id)
+        message = None
+        if config["top_message_id"] and config["top_channel_id"] == channel.id:
+            try:
+                message = await channel.fetch_message(config["top_message_id"])
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                message = None
+        if message is not None:
+            await message.edit(embed=embed)
+        else:
+            message = await channel.send(embed=embed)
+        await _set_config(
+            guild.id, top_channel_id=channel.id, top_message_id=message.id
+        )
+        return f"live in {channel.mention} — refreshes every 10 min"
+
+    # ── live ticket board ─────────────────────────────────────────────────
+
+    async def _ticket_log_channel(
+        self, guild: discord.Guild
+    ) -> discord.TextChannel | None:
+        channel = discord.utils.get(guild.text_channels, name="ticket-logs")
+        if channel is not None:
+            return channel
+        category = discord.utils.get(guild.categories, name="🔒 STAFF")
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            guild.me: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, attach_files=True
+            ),
+        }
+        for role in _staff_roles(guild):
+            overwrites[role] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True
+            )
+        try:
+            return await guild.create_text_channel(
+                "ticket-logs",
+                category=category,
+                overwrites=overwrites,
+                topic="Ticket transcripts, claims and ratings — staff only",
+                reason=f"{BRAND_NAME} setup",
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            return None
+
+    async def _rating_stats(self, guild_id: int) -> tuple[float, int]:
+        await _init_db()
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT AVG(stars), COUNT(*) FROM ticket_ratings WHERE guild_id = ?",
+                (guild_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return (float(row[0]) if row and row[0] else 0.0, int(row[1]) if row else 0)
+
+    async def _ticket_board_embed(self, guild: discord.Guild) -> discord.Embed:
+        tickets = []
+        for channel in guild.text_channels:
+            info = _parse_ticket_topic(channel.topic)
+            if info is not None:
+                tickets.append((channel, info))
+        tickets.sort(key=lambda item: item[0].created_at)
+
+        embed = discord.Embed(title=f"{TICKET} Ticket board", color=0xFF0000)
+        if not tickets:
+            embed.description = "No open tickets right now — everything is handled."
+        else:
+            now = datetime.now(timezone.utc)
+            lines = []
+            for channel, info in tickets[:20]:
+                owner = guild.get_member(info["creator"])
+                owner_text = owner.mention if owner else f"<@{info['creator']}>"
+                claimed = (
+                    f"claimed by <@{info['claimed']}>"
+                    if info["claimed"]
+                    else "*unclaimed*"
+                )
+                created = channel.created_at
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                minutes = int((now - created).total_seconds() // 60)
+                age = f"{minutes} min" if minutes < 60 else f"{minutes // 60} h"
+                lines.append(
+                    f"**#{channel.name}** · {owner_text} · {claimed} · open **{age}**"
+                )
+            embed.description = (
+                f"**{len(tickets)} open ticket(s)**\n\n" + "\n".join(lines)
+            )
+
+        average, total = await self._rating_stats(guild.id)
+        if total:
+            embed.add_field(
+                name=f"{STAR} Support rating",
+                value=f"**{average:.1f}/5** from **{total}** rating(s)",
+                inline=False,
+            )
+        embed.set_footer(text="Refreshes every 5 minutes · staff only")
+        return embed
+
+    async def _refresh_ticket_board(self, guild: discord.Guild) -> None:
+        config = await _get_config(guild.id)
+        if not config["tickets_channel_id"] or not config["tickets_message_id"]:
+            return
+        channel = guild.get_channel(config["tickets_channel_id"])
+        if not isinstance(channel, discord.TextChannel):
+            return
+        try:
+            message = await channel.fetch_message(config["tickets_message_id"])
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return
+        try:
+            await message.edit(embed=await self._ticket_board_embed(guild))
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    async def _setup_tickets_channel(self, guild: discord.Guild) -> str:
+        await self._ticket_log_channel(guild)
+        channel = discord.utils.get(guild.text_channels, name="ticket-board")
+        if channel is None:
+            category = discord.utils.get(guild.categories, name="🔒 STAFF")
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                guild.me: discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True
+                ),
+            }
+            for role in _staff_roles(guild):
+                overwrites[role] = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, read_message_history=True
+                )
+            channel = await guild.create_text_channel(
+                "ticket-board",
+                category=category,
+                overwrites=overwrites,
+                topic="Live board: every open ticket, its owner, claim and age",
+                reason=f"{BRAND_NAME} setup",
+            )
+
+        config = await _get_config(guild.id)
+        message = None
+        if config["tickets_message_id"] and config["tickets_channel_id"] == channel.id:
+            try:
+                message = await channel.fetch_message(config["tickets_message_id"])
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                message = None
+        embed = await self._ticket_board_embed(guild)
+        if message is not None:
+            await message.edit(embed=embed)
+        else:
+            message = await channel.send(embed=embed)
+        await _set_config(
+            guild.id,
+            tickets_channel_id=channel.id,
+            tickets_message_id=message.id,
+        )
+        return f"live in {channel.mention} — owner, claim and age"
+
     async def _setup_logging(self, guild: discord.Guild) -> str:
-        """Point every logging category at one staff-only #logs channel."""
+        """One staff-only channel per log type, inside a dedicated category."""
         cog = self.bot.get_cog("Logging")
         if cog is None:
             return "the Logging cog is not loaded"
@@ -826,29 +1630,42 @@ class Akatsuki(commands.Cog):
         existing = await cog._get_log_config(guild.id) or {}
         channels = dict(existing.get("log_channels") or {})
 
-        channel = _find_channel(guild, ("logs", "log"))
-        if channel is None:
-            staff_category = discord.utils.get(guild.categories, name="🔒 STAFF")
-            overwrites = None
-            if staff_category is None:
-                overwrites = {
-                    guild.default_role: discord.PermissionOverwrite(view_channel=False)
-                }
-            channel = await guild.create_text_channel(
-                "logs",
-                category=staff_category,
-                overwrites=overwrites,
-                topic="Akatsuki logs — messages, members, voice, roles, channels",
-                reason=f"{BRAND_NAME} setup",
+        category = discord.utils.get(guild.categories, name="📋・LOGS")
+        if category is None:
+            category = await guild.create_category(
+                "📋・LOGS", reason=f"{BRAND_NAME} setup"
             )
 
-        for category in LOG_CATEGORIES:
-            if not channels.get(category):
-                channels[category] = channel.id
-        enabled = {category: True for category in LOG_CATEGORIES}
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            guild.me: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True
+            ),
+        }
+        for role in _staff_roles(guild):
+            overwrites[role] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True
+            )
 
+        for key in LOG_CATEGORIES:
+            name, topic = LOG_CHANNEL_NAMES.get(key, (f"logs-{key}", key))
+            channel = discord.utils.get(guild.text_channels, name=name)
+            if channel is None:
+                channel = await guild.create_text_channel(
+                    name,
+                    category=category,
+                    overwrites=overwrites,
+                    topic=topic,
+                    reason=f"{BRAND_NAME} setup — {key}",
+                )
+            channels[key] = channel.id
+
+        enabled = {key: True for key in LOG_CATEGORIES}
         await cog._save_log_config(guild.id, channels, enabled, [], [], [], None)
-        return f"{len(LOG_CATEGORIES)} log types → {channel.mention}"
+        return (
+            f"**{len(LOG_CATEGORIES)} channels** in {category.mention} — "
+            "messages, members, moderation, voice, roles, emojis, reactions…"
+        )
 
     async def _apply_gate(
         self,
@@ -956,6 +1773,24 @@ class Akatsuki(commands.Cog):
         except (discord.Forbidden, discord.HTTPException) as exc:
             logs_note = f"could not create it ({exc})"
 
+        roles_note = ""
+        try:
+            roles_note = await self._setup_roles(guild)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            roles_note = f"could not create it ({exc})"
+
+        top_note = ""
+        try:
+            top_note = await self._setup_top_channel(guild)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            top_note = f"could not create it ({exc})"
+
+        tickets_note = ""
+        try:
+            tickets_note = await self._setup_tickets_channel(guild)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            tickets_note = f"could not create it ({exc})"
+
         banner_note = ""
         try:
             banner_note = await self._ensure_banner(guild) or ""
@@ -1033,6 +1868,24 @@ class Akatsuki(commands.Cog):
             summary.add_field(
                 name=f"{ZBOT} Logs",
                 value=logs_note,
+                inline=False,
+            )
+        if roles_note:
+            summary.add_field(
+                name=f"{ZPEOPLE} Self roles",
+                value=roles_note,
+                inline=False,
+            )
+        if top_note:
+            summary.add_field(
+                name=f"{STAR} Leaderboard",
+                value=top_note,
+                inline=False,
+            )
+        if tickets_note:
+            summary.add_field(
+                name=f"{TICKET} Ticket board",
+                value=tickets_note,
                 inline=False,
             )
         if banner_note:
@@ -1135,6 +1988,27 @@ class Akatsuki(commands.Cog):
 
                 print(f"[akatsuki] auto-setup failed in {guild.name}: {exc}")
                 traceback.print_exc()
+
+    @akatsuki.command(name="roles", description="Post the self-role panels in #roles")
+    @commands.has_permissions(administrator=True)
+    async def roles_cmd(self, ctx: commands.Context):
+        try:
+            note = await self._setup_roles(ctx.guild)
+        except discord.Forbidden:
+            return await ctx.send(
+                f"{CROSS} I need **Manage Roles** and **Manage Channels** for that."
+            )
+        await ctx.send(f"{TICK} Self roles — {note}")
+
+    @akatsuki.command(name="top", description="Show the clan leaderboard")
+    async def top_cmd(self, ctx: commands.Context):
+        await ctx.send(embed=await self._top_embed(ctx.guild))
+
+    @akatsuki.command(name="ticketboard", description="Refresh the live ticket board")
+    @commands.has_permissions(administrator=True)
+    async def ticketboard_cmd(self, ctx: commands.Context):
+        await self._refresh_ticket_board(ctx.guild)
+        await ctx.send(f"{TICK} Ticket board refreshed.")
 
     @akatsuki.command(name="debug", description="Why the automatic setup did or did not run")
     @commands.has_permissions(administrator=True)
@@ -1312,10 +2186,12 @@ class Akatsuki(commands.Cog):
                 return await ctx.send(
                     f"{INFO} No welcome banner — send `>akatsuki banner <image url>`."
                 )
+            embed, file = self._welcome_card(ctx.author, config)
             return await ctx.send(
                 f"{INFO} Current welcome banner: {current}\n"
                 f"{ZARROW} This is what a new member sees:",
-                embed=self._welcome_embed(ctx.author, config),
+                embed=embed,
+                file=file,
             )
 
         if url.lower() in ("off", "clear", "none"):
@@ -1330,9 +2206,11 @@ class Akatsuki(commands.Cog):
         await _set_config(ctx.guild.id, banner_url=url)
         config = await _get_config(ctx.guild.id)
         note = "" if _banner_url(config, ctx.guild) else " (the image did not load)"
+        embed, file = self._welcome_card(ctx.author, config)
         await ctx.send(
             f"{TICK} Welcome banner set{note}.",
-            embed=self._welcome_embed(ctx.author, config),
+            embed=embed,
+            file=file,
         )
 
     @akatsuki.command(name="logs", description="Wire every log type to the #logs channel")
@@ -1364,8 +2242,10 @@ class Akatsuki(commands.Cog):
         else:
             await ctx.send(f"{TICK} Welcome messages are now off.")
 
-    def _welcome_embed(self, member: discord.Member, config: dict) -> discord.Embed:
-        """The welcome card, shared by real joins and the `>akatsuki banner` preview."""
+    def _welcome_card(
+        self, member: discord.Member, config: dict
+    ) -> tuple[discord.Embed, discord.File | None]:
+        """The welcome card; the banner is attached so it can never 404."""
         rules_channel = _find_channel(member.guild, RULES_HINTS)
         rules_hint = rules_channel.mention if rules_channel else "the rules channel"
 
@@ -1381,14 +2261,52 @@ class Akatsuki(commands.Cog):
             ),
             color=0xFF0000,
         )
-        banner = _banner_url(config, member.guild)
-        if banner:
-            embed.set_image(url=banner)
+
+        custom = _banner_custom(config)
+        file = None
+        if custom:
+            embed.set_image(url=custom)
+        elif os.path.exists(BANNER_FILE):
+            file = discord.File(BANNER_FILE, filename="akatsuki_banner.png")
+            embed.set_image(url="attachment://akatsuki_banner.png")
+        elif DEFAULT_BANNER_URL:
+            embed.set_image(url=DEFAULT_BANNER_URL)
         embed.set_thumbnail(url=member.display_avatar.url)
         embed.set_footer(
             text=f"{BRAND_NAME} Clan · welcome home",
             icon_url=member.guild.icon.url if member.guild.icon else None,
         )
+        return embed, file
+
+    def _welcome_dm(self, member: discord.Member, config: dict) -> discord.Embed:
+        """Short private version of the welcome, sent on join."""
+        guild = member.guild
+
+        def _name(hints: tuple[str, ...], fallback: str) -> str:
+            channel = _find_channel(guild, hints)
+            return f"#{channel.name}" if channel else fallback
+
+        rules_hint = _name(RULES_HINTS, "#rules")
+        roles_hint = _name(("roles", "self-role", "selfrole"), "#roles")
+        tickets_hint = _name(("ticket", "support"), "#open-a-ticket")
+
+        embed = discord.Embed(
+            title=f"{ZCROSS} Welcome to the {BRAND_NAME} Clan!",
+            description=(
+                f"{ZPEOPLE} You just joined **{guild.name}** — "
+                f"{guild.member_count} members strong.\n\n"
+                f"**1 · Accept the rules**\n{rules_hint} → read, then press **I accept**. "
+                "The whole server unlocks instantly.\n\n"
+                f"**2 · Pick your roles**\n{roles_hint} → Java/Bedrock, boy/girl, +18/-18.\n\n"
+                f"**3 · Need help?**\n{tickets_hint} → open a private ticket, never DM staff.\n\n"
+                f"{ZSAFE} Invite your friends: {CLAN_INVITE}"
+            ),
+            color=0xFF0000,
+        )
+        embed.set_thumbnail(
+            url=guild.icon.url if guild.icon else member.display_avatar.url
+        )
+        embed.set_footer(text=f"{BRAND_NAME} Clan · this message is private")
         return embed
 
     @commands.Cog.listener()
@@ -1403,12 +2321,17 @@ class Akatsuki(commands.Cog):
         if channel is None:
             return
 
-        embed = self._welcome_embed(member, config)
+        embed, file = self._welcome_card(member, config)
 
         try:
-            await channel.send(content=member.mention, embed=embed)
+            await channel.send(content=member.mention, embed=embed, file=file)
         except (discord.Forbidden, discord.HTTPException):
             pass
+
+        try:
+            await member.send(embed=self._welcome_dm(member, config))
+        except (discord.Forbidden, discord.HTTPException):
+            pass  # DMs closed — the channel card is still there
 
 
 async def setup(bot: commands.Bot):

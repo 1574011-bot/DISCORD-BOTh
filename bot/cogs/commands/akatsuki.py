@@ -1167,6 +1167,19 @@ class Akatsuki(commands.Cog):
         if cog is None:
             return "the J2C cog is not loaded"
         if guild.id in getattr(cog, "setup_data", {}):
+            # repaint the existing panel so every button picks up the red style
+            data = cog.setup_data[guild.id]
+            panel = guild.get_channel(data.get("control_channel_id") or 0)
+            message_id = data.get("control_message_id")
+            if isinstance(panel, discord.TextChannel) and message_id:
+                try:
+                    message = await panel.fetch_message(message_id)
+                    view = ControlPanelView(cog, guild)
+                    await message.edit(view=view)
+                    self.bot.add_view(view, message_id=message.id)
+                    return "panel refreshed — all buttons red"
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    pass
             return "already configured"
 
         category = (

@@ -129,23 +129,27 @@ class AiStuffCog(commands.Cog):
             await interaction.followup.send("You can create NSFW images in NSFW channels only. Please try in an appropriate channel.", ephemeral=True)
             return
 
+        backend = "prodia"
         if Model is None:
-            await interaction.followup.send(
-                "Image generation is unavailable: the `prodia` SDK is not installed.",
-                ephemeral=True,
-            )
-            return
-
-        model_uid = Model[model.value].value[0]
-
-        try:
-            imagefileobj = await generate_image_prodia(prompt, model_uid, sampler.value, seed, negative)
-        except aiohttp.ClientPayloadError:
-            await interaction.followup.send("An error occurred while generating the image. Please try again later.", ephemeral=True)
-            return
-        except Exception as e:
-            await interaction.followup.send(f"An unexpected error occurred: {e}", ephemeral=True)
-            return
+            # The prodia SDK is no longer published on PyPI. Pollinations is
+            # free and keyless, so /imagine keeps working instead of erroring.
+            backend = "pollinations"
+            try:
+                async with aiohttp.ClientSession() as session:
+                    imagefileobj = await poly_image_gen(session, prompt)
+            except Exception as e:
+                await interaction.followup.send(f"Image generation failed: {e}", ephemeral=True)
+                return
+        else:
+            model_uid = Model[model.value].value[0]
+            try:
+                imagefileobj = await generate_image_prodia(prompt, model_uid, sampler.value, seed, negative)
+            except aiohttp.ClientPayloadError:
+                await interaction.followup.send("An error occurred while generating the image. Please try again later.", ephemeral=True)
+                return
+            except Exception as e:
+                await interaction.followup.send(f"An unexpected error occurred: {e}", ephemeral=True)
+                return
 
         if is_nsfw:
             img_file = discord.File(imagefileobj, filename="image.png", spoiler=True, description=prompt)
@@ -155,8 +159,8 @@ class AiStuffCog(commands.Cog):
 
         desc = (
             f"**Prompt:** {prompt}\n"
-            f"**Model:** {model.value}\n"
-            f"**Sampler:** {sampler.value}\n"
+            f"**Model:** {model.value if backend == 'prodia' else 'pollinations'}\n"
+            f"**Sampler:** {sampler.value if backend == 'prodia' else 'default'}\n"
             f"**Seed:** {seed}"
         )
         if negative:

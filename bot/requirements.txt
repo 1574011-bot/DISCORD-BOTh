@@ -22,6 +22,8 @@ aiosqlite
 # Features
 numpy
 Pillow
+# Current Gemini SDK (google.generativeai is unmaintained since Nov 2025)
+google-genai
 langdetect
 deep-translator==1.11.4
 duckduckgo-search==6.3.6

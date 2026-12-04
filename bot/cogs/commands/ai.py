@@ -15,7 +15,7 @@ from discord.ui import LayoutView, TextDisplay, Separator, Container
 from utils.cv2 import CV2, build_container
 from utils.emoji import CROSS, TICK, ENABLE, DISABLE, MENTION, SEED, TIME
 try :
-    import google .generativeai as genai 
+    from google import genai 
     GEMINI_AVAILABLE =True 
 except ImportError :
     GEMINI_AVAILABLE =False 
@@ -283,9 +283,25 @@ class AI (commands .Cog ):
         self .gemini_api_key =os .getenv ("GOOGLE_API_KEY")
         if not self .gemini_api_key :
             logger .warning ("GOOGLE_API_KEY environment variable not set. Gemini AI will not work.")
+        # google-generativeai is unmaintained; the bot uses the current
+        # google-genai SDK. GEMINI_MODEL pins a model without a code change.
+        self .gemini_model =(os .getenv ("GEMINI_MODEL")or "gemini-3.5-flash-lite").strip ()
+        self ._gemini_client_instance =None 
+        if not GEMINI_AVAILABLE :
+            logger .warning ("google-genai is not installed — Gemini commands stay offline.")
         self .groq_api_key =os .getenv ("GROQ_API_KEY")
         if not self .groq_api_key :
             logger .warning ("GROQ_API_KEY environment variable not set. Groq AI will not work.")
+        # The AI Gateway provisioned into .env sets GROQ_BASE_URL/GROQ_API_KEY; without
+        # it the bot talks to Groq directly.
+        self .groq_base_url =(os .getenv ("GROQ_BASE_URL")or "https://api.groq.com/openai/v1").strip ().rstrip ("/")
+        # The gateway answers the same request with its own model ids, so the
+        # default follows the backend; GROQ_MODEL overrides either one.
+        # Groq shut llama-3.3-70b-versatile down for free/developer keys on
+        # 2026-08-16; gpt-oss-120b is its documented replacement.
+        default_model ="openai/gpt-oss-120b"
+        self .groq_model =(os .getenv ("GROQ_MODEL")or default_model).strip ()
+        self .groq_endpoint =f"{self .groq_base_url }/chat/completions"
         self .chatbot_enabled ={}
         self .chatbot_channels ={}
         self .conversation_history ={}
@@ -501,16 +517,43 @@ class AI (commands .Cog ):
                     )
                     self .conversation_history [user_id ].append ({"role":"assistant","parts":[{"text":response }]})
 
+    def _gemini (self ):
+        """Lazy google-genai client (one per cog instance)."""
+        if not GEMINI_AVAILABLE or not self .gemini_api_key :
+            return None 
+        if self ._gemini_client_instance is None :
+            self ._gemini_client_instance =genai .Client (api_key =self .gemini_api_key )
+        return self ._gemini_client_instance 
+
+    @staticmethod 
+    def _gemini_history (history :list )->list :
+        """Accept both stored formats (parts/content) and Gemini role names.
+
+        The database stores {"role": "assistant", "content": ...}; Gemini only
+        accepts "user"/"model" and needs parts, so normalise before sending.
+        """
+        cleaned =[]
+        for item in history or[]:
+            if not isinstance (item ,dict ):
+                continue 
+            role ="model"if str (item .get ("role","")).lower ()in ("model","assistant")else "user"
+            parts =item .get ("parts")
+            if not parts :
+                parts =[{"text":str (item .get ("content")or "")}]
+            cleaned .append ({"role":role ,"parts":parts })
+        return cleaned 
+
     async def _get_gemini_response (self ,message :str ,history :list ,user_id :int =None ,guild_id :int =None )->str :
         try :
+            if not GEMINI_AVAILABLE :
+                return "Gemini is not installed on the host (pip install google-genai)."
             if not self .gemini_api_key :
                 return "Gemini API key not configured. Please set the GOOGLE_API_KEY environment variable."
 
-            genai .configure (api_key =self .gemini_api_key )
-            model =genai .GenerativeModel ("gemini-1.5-pro")
-            chat =model .start_chat (history =history )
+            client =self ._gemini ()
+            chat =client .chats .create (model =self .gemini_model ,history =self ._gemini_history (history ))
             response =await asyncio .to_thread (chat .send_message ,message )
-            return response .text .strip ()
+            return (response .text or "").strip ()
         except Exception as e :
             logger .error (f"Gemini AI error: {e}")
             return f"Sorry, I encountered an error while processing your request: {str(e)}"
@@ -521,7 +564,7 @@ class AI (commands .Cog ):
             if not self .groq_api_key :
                 return "Groq API key not configured. Please set the GROQ_API_KEY environment variable."
 
-            url ="https://api.groq.com/openai/v1/chat/completions"
+            url =self .groq_endpoint
             headers ={
             "Authorization":f"Bearer {self.groq_api_key}",
             "Content-Type":"application/json"
@@ -546,12 +589,16 @@ class AI (commands .Cog ):
                         })
 
             data ={
-            "model":"llama-3.3-70b-versatile",
+            "model":self .groq_model ,
             "messages":api_messages ,
             "temperature":0.8 ,
             "max_tokens":1000 ,
             "top_p":0.9 
             }
+            # gpt-oss on Groq spends output tokens on reasoning; "low" keeps
+            # replies fast and inside the free daily token budget.
+            if "gpt-oss"in self .groq_model and self .groq_base_url =="https://api.groq.com/openai/v1":
+                data ["reasoning_effort"]="low"
 
             async with aiohttp .ClientSession ()as session :
                 async with session .post (url ,headers =headers ,json =data )as response :
@@ -1251,11 +1298,12 @@ Support server: https://discord.gg/Q2tB8xHuTD"""
     async def analyze_image (self ,ctx ,image_url :str ):
         """Analyze an image using the Gemini Vision API and return CV2View"""
         try :
+            if not GEMINI_AVAILABLE :
+                return CV2View ("🖼️ Image Analysis", "Gemini is not installed on the host (pip install google-genai).")
             if not self .gemini_api_key :
-                return CV2View("🖼️ Image Analysis", "Gemini API key not configured.")
+                return CV2View ("🖼️ Image Analysis", "Gemini API key not configured.")
 
-            genai .configure (api_key =self .gemini_api_key )
-            model =genai .GenerativeModel ('gemini-1.5-pro')
+            client =self ._gemini ()
 
             async with aiohttp .ClientSession ()as session :
                 async with session .get (image_url )as resp :
@@ -1270,7 +1318,11 @@ Support server: https://discord.gg/Q2tB8xHuTD"""
             prompt ="What is shown in this image? Provide a detailed description."
 
 
-            response =model .generate_content ([prompt ,image ])
+            response =await asyncio .to_thread (
+                client .models .generate_content ,
+                model =self .gemini_model ,
+                contents =[prompt ,image ],
+            )
 
             return CV2View("🖼️ Image Analysis", response.text, f"🔗 [View Image]({image_url})", f"Analyzed by **{ctx.author}**")
         except Exception as e :

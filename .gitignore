@@ -71,4 +71,5 @@ bot/*.db
 bot/logs/*.log
 bot/.env
 bot/.env.*
+!bot/.env.example
 bot/clients/

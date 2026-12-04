@@ -26,9 +26,20 @@ load_dotenv()
 current_language = load_current_language()
 internet_access = config['INTERNET_ACCESS']
 
+# Credentials come from the environment: OPENROUTER_* are filled by
+# `npx extraorbital provision`, the config.yml values are the local fallback.
+AI_API_KEY = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+AI_BASE_URL = (os.getenv("OPENROUTER_BASE_URL") or "").strip() or config['API_BASE_URL']
+# The gateway has its own model ids, so the default follows the backend;
+# AI_MODEL overrides either one.
+# Groq retired llama-3.3-70b-versatile (and mixtral before it); gpt-oss-120b
+# is served by both Groq and the OpenRouter-compatible gateways.
+_DEFAULT_MODEL = "openai/gpt-oss-120b" if (os.getenv("OPENROUTER_BASE_URL") or "").strip() else config['MODEL_ID']
+AI_MODEL = (os.getenv("AI_MODEL") or "").strip() or _DEFAULT_MODEL
+
 client = AsyncOpenAI(
-    base_url=config['API_BASE_URL'],
-    api_key="nah-ha",
+    base_url=AI_BASE_URL,
+    api_key=AI_API_KEY or "nah-ha",
 )
 
 async def generate_response(instructions, history):
@@ -57,7 +68,7 @@ async def generate_response(instructions, history):
         }
     ]
     response = await client.chat.completions.create(
-        model=config['MODEL_ID'],
+        model=AI_MODEL,
         messages=messages,        
         tools=tools,
         tool_choice="auto",
@@ -87,7 +98,7 @@ async def generate_response(instructions, history):
                 }
             )
         second_response = await client.chat.completions.create(
-            model=config['MODEL_ID'],
+            model=AI_MODEL,
             messages=messages
         ) 
         return second_response.choices[0].message.content
@@ -108,7 +119,8 @@ async def duckduckgotool(query) -> str:
 
 async def poly_image_gen(session, prompt):
     seed = random.randint(1, 100000)
-    image_url = f"https://image.pollinations.ai/prompt/{prompt}?seed={seed}"
+    # Prompts contain spaces/slashes; the path segment must be URL-encoded.
+    image_url = f"https://image.pollinations.ai/prompt/{quote(str(prompt))}?seed={seed}"
     async with session.get(image_url) as response:
         image_data = await response.read()
         return io.BytesIO(image_data)

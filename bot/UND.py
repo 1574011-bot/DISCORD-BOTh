@@ -61,10 +61,17 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 TOKEN = os.getenv("TOKEN")
 
 # --- Configuration ---
-# IMPORTANT: Replace these with your actual channel IDs.
-SERVER_COUNT_CHANNEL_ID = 1419729255977189467  # Replace with your server count channel ID
-USER_COUNT_CHANNEL_ID = 1419729283861184632    # Replace with your user count channel ID
-LOG_CHANNEL_ID = 1396794297386532978 # Replace with the channel ID for join/leave logs
+# Channel IDs are per-server: set STATS_SERVER_CHANNEL_ID, STATS_USER_CHANNEL_ID
+# and JOIN_LOG_CHANNEL_ID in Railway → Variables. The defaults below are the
+# original ones; a missing channel is skipped instead of raising.
+def _channel_id(name: str, default: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    return int(raw) if raw.isdigit() else default
+
+
+SERVER_COUNT_CHANNEL_ID = _channel_id("STATS_SERVER_CHANNEL_ID", 1419729255977189467)
+USER_COUNT_CHANNEL_ID = _channel_id("STATS_USER_CHANNEL_ID", 1419729283861184632)
+LOG_CHANNEL_ID = _channel_id("JOIN_LOG_CHANNEL_ID", 1396794297386532978)
 
 
 client = zyrox()

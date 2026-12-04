@@ -349,6 +349,7 @@ async def _init_db() -> None:
             ("top_message_id", "INTEGER"),
             ("tickets_channel_id", "INTEGER"),
             ("tickets_message_id", "INTEGER"),
+            ("setup_at", "TEXT"),
         ):
             if column not in columns:
                 await db.execute(
@@ -377,7 +378,7 @@ async def _get_config(guild_id: int) -> dict:
             "SELECT welcome_channel_id, verified_role_id, verify_message_id, "
             "ticket_message_id, verify_channel_id, ticket_channel_id, banner_url, "
             "roles_channel_id, top_channel_id, top_message_id, tickets_channel_id, "
-            "tickets_message_id "
+            "tickets_message_id, setup_at "
             "FROM akatsuki_config WHERE guild_id = ?",
             (guild_id,),
         ) as cursor:
@@ -396,6 +397,7 @@ async def _get_config(guild_id: int) -> dict:
             "top_message_id": None,
             "tickets_channel_id": None,
             "tickets_message_id": None,
+            "setup_at": None,
         }
     return {
         "welcome_channel_id": row[0],
@@ -410,6 +412,7 @@ async def _get_config(guild_id: int) -> dict:
         "top_message_id": row[9],
         "tickets_channel_id": row[10],
         "tickets_message_id": row[11],
+        "setup_at": row[12],
     }
 
 
@@ -454,6 +457,29 @@ def _find_channel(
             continue
         name = channel.name.lower()
         if any(keyword in name for keyword in keywords):
+            return channel
+    return None
+
+
+def _text_channel(
+    guild: discord.Guild, name: str, stored_id: int | None = None
+) -> discord.TextChannel | None:
+    """Find a channel by saved id first, then by case-insensitive name.
+
+    Id first means a renamed channel is still reused; the name fallback covers
+    a wiped database. Without both, a redeploy would create `top-2` and
+    `logs-messages-2` next to the originals.
+    """
+    if stored_id:
+        try:
+            channel = guild.get_channel(int(stored_id))
+        except (TypeError, ValueError):
+            channel = None
+        if isinstance(channel, discord.TextChannel):
+            return channel
+    wanted = name.lower()
+    for channel in guild.text_channels:
+        if channel.name.lower() == wanted:
             return channel
     return None
 
@@ -1166,21 +1192,39 @@ class Akatsuki(commands.Cog):
         cog = self.bot.get_cog("JoinToCreate")
         if cog is None:
             return "the J2C cog is not loaded"
-        if guild.id in getattr(cog, "setup_data", {}):
-            # repaint the existing panel so every button picks up the red style
-            data = cog.setup_data[guild.id]
+        # The J2C cog loads its saved setup in its own on_ready, which can run
+        # after this listener. Read the database first: otherwise a redeploy
+        # builds a second category/voice/panel next to the existing one.
+        try:
+            await cog.init_db()
+            await cog.load_data()
+        except Exception as exc:
+            print(f"[akatsuki] J2C data reload failed: {exc}")
+
+        data = getattr(cog, "setup_data", {}).get(guild.id)
+        if data:
             panel = guild.get_channel(data.get("control_channel_id") or 0)
-            message_id = data.get("control_message_id")
-            if isinstance(panel, discord.TextChannel) and message_id:
-                try:
-                    message = await panel.fetch_message(message_id)
-                    view = ControlPanelView(cog, guild)
-                    await message.edit(view=view)
-                    self.bot.add_view(view, message_id=message.id)
-                    return "panel refreshed — all buttons red"
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                    pass
-            return "already configured"
+            if isinstance(panel, discord.TextChannel):
+                message_id = data.get("control_message_id")
+                if message_id:
+                    try:
+                        message = await panel.fetch_message(message_id)
+                        view = ControlPanelView(cog, guild)
+                        await message.edit(view=view)
+                        self.bot.add_view(view, message_id=message.id)
+                        return "panel refreshed — all buttons red"
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        pass
+                # The saved panel message is gone: repost it in the same channel.
+                view = ControlPanelView(cog, guild)
+                message = await panel.send(view=view)
+                self.bot.add_view(view, message_id=message.id)
+                data = {**data, "control_message_id": message.id}
+                cog.setup_data[guild.id] = data
+                await cog.save_guild_setup(guild.id, data)
+                return "panel reposted in the existing channel"
+            # Stale row: the saved panel channel was deleted. Rebuild below.
+            print("[akatsuki] J2C setup points to a deleted channel — rebuilding")
 
         category = (
             discord.utils.get(guild.categories, name="🔊 VOICE")
@@ -1189,18 +1233,44 @@ class Akatsuki(commands.Cog):
         )
         if category is None:
             category = await guild.create_category("🔊 VOICE", reason=f"{BRAND_NAME} setup")
+        if guild.me is not None:
+            try:
+                await category.set_permissions(guild.me, view_channel=True)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
 
-        join_channel = discord.utils.get(guild.voice_channels, name="➕ Join to Create")
+        # Adopt the channel /j2csetup made (it uses other names) instead of
+        # adding a second "Join to Create" on every boot.
+        join_channel = discord.utils.find(
+            lambda channel: "join to create" in channel.name.lower(),
+            guild.voice_channels,
+        )
         if join_channel is None:
             join_channel = await guild.create_voice_channel(
                 "➕ Join to Create", category=category, reason=f"{BRAND_NAME} setup"
             )
+            if guild.me is not None:
+                try:
+                    await join_channel.set_permissions(
+                        guild.me, view_channel=True, connect=True
+                    )
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
 
-        panel = discord.utils.get(guild.text_channels, name="voice-panel")
+        panel = _text_channel(guild, "ctrl-panel") or _text_channel(
+            guild, "voice-panel"
+        )
         if panel is None:
             panel = await guild.create_text_channel(
                 "voice-panel", category=category, reason=f"{BRAND_NAME} setup"
             )
+            if guild.me is not None:
+                try:
+                    await panel.set_permissions(
+                        guild.me, view_channel=True, send_messages=True
+                    )
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
 
         view = ControlPanelView(cog, guild)
         message = await panel.send(view=view)
@@ -1276,6 +1346,7 @@ class Akatsuki(commands.Cog):
 
     async def _setup_roles(self, guild: discord.Guild) -> str:
         """#roles with one panel per group, locked behind ✅ Verified."""
+        settings = await _get_config(guild.id)
         for group in SELF_ROLE_GROUPS:
             for _, _, role_name in group["options"]:
                 await self._ensure_role(guild, role_name, None)
@@ -1285,7 +1356,12 @@ class Akatsuki(commands.Cog):
             category = await guild.create_category(
                 "🎭・ROLES", reason=f"{BRAND_NAME} setup"
             )
-        channel = discord.utils.get(guild.text_channels, name="roles")
+        if guild.me is not None:
+            try:
+                await category.set_permissions(guild.me, view_channel=True)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+        channel = _text_channel(guild, "roles", settings["roles_channel_id"])
         if channel is None:
             channel = await guild.create_text_channel(
                 "roles",
@@ -1452,9 +1528,10 @@ class Akatsuki(commands.Cog):
             pass
 
     async def _setup_top_channel(self, guild: discord.Guild) -> str:
+        config = await _get_config(guild.id)
         anchor = _panel_channel(guild)
         category = anchor.category if anchor is not None else None
-        channel = discord.utils.get(guild.text_channels, name="top")
+        channel = _text_channel(guild, "top", config["top_channel_id"])
         if channel is None:
             overwrites = {
                 guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -1476,7 +1553,6 @@ class Akatsuki(commands.Cog):
             )
 
         embed = await self._top_embed(guild)
-        config = await _get_config(guild.id)
         message = None
         if config["top_message_id"] and config["top_channel_id"] == channel.id:
             try:
@@ -1594,7 +1670,10 @@ class Akatsuki(commands.Cog):
 
     async def _setup_tickets_channel(self, guild: discord.Guild) -> str:
         await self._ticket_log_channel(guild)
-        channel = discord.utils.get(guild.text_channels, name="ticket-board")
+        config = await _get_config(guild.id)
+        channel = _text_channel(
+            guild, "ticket-board", config["tickets_channel_id"]
+        )
         if channel is None:
             category = discord.utils.get(guild.categories, name="🔒 STAFF")
             overwrites = {
@@ -1615,7 +1694,6 @@ class Akatsuki(commands.Cog):
                 reason=f"{BRAND_NAME} setup",
             )
 
-        config = await _get_config(guild.id)
         message = None
         if config["tickets_message_id"] and config["tickets_channel_id"] == channel.id:
             try:
@@ -1648,6 +1726,11 @@ class Akatsuki(commands.Cog):
             category = await guild.create_category(
                 "📋・LOGS", reason=f"{BRAND_NAME} setup"
             )
+        if guild.me is not None:
+            try:
+                await category.set_permissions(guild.me, view_channel=True)
+            except (discord.Forbidden, discord.HTTPException):
+                pass
 
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -1662,7 +1745,10 @@ class Akatsuki(commands.Cog):
 
         for key in LOG_CATEGORIES:
             name, topic = LOG_CHANNEL_NAMES.get(key, (f"logs-{key}", key))
-            channel = discord.utils.get(guild.text_channels, name=name)
+            stored = channels.get(key)
+            channel = _text_channel(
+                guild, name, stored if isinstance(stored, int) else None
+            )
             if channel is None:
                 channel = await guild.create_text_channel(
                     name,
@@ -1720,6 +1806,11 @@ class Akatsuki(commands.Cog):
                     await target.set_permissions(verified, view_channel=True)
                 for role in staff:
                     await target.set_permissions(role, view_channel=True)
+                if guild.me is not None:
+                    # Never lock the bot out of a category: a hidden category
+                    # drops out of the cache and the next setup run would
+                    # create a duplicate channel next to the original.
+                    await target.set_permissions(guild.me, view_channel=True)
             except (discord.Forbidden, discord.HTTPException):
                 failed += 1
 
@@ -1916,6 +2007,10 @@ class Akatsuki(commands.Cog):
         if existing:
             summary.add_field(name="Already existed", value=", ".join(existing), inline=False)
         summary.set_footer(text="Move my role above the ranks so I can hand them out.")
+        # Persist the one-shot marker: the next redeploy must not rebuild this.
+        await _set_config(
+            guild.id, setup_at=datetime.now(timezone.utc).isoformat()
+        )
         return summary
 
     @akatsuki.command(name="setup", description="Create the clan roles and post the panels")
@@ -1974,6 +2069,16 @@ class Akatsuki(commands.Cog):
                 continue
             if not pinned_guild.isdigit() and not self._owner_present(guild):
                 print(f"[akatsuki] {guild.name}: skipped (no bot owner with admin here)")
+                continue
+
+            config = await _get_config(guild.id)
+            if config.get("setup_at") and not _env_flag(
+                "AKATSUKI_SETUP_REFRESH", False
+            ):
+                print(
+                    f"[akatsuki] {guild.name}: already set up at "
+                    f"{config['setup_at']} — skipping auto-setup"
+                )
                 continue
 
             channel = _panel_channel(guild)

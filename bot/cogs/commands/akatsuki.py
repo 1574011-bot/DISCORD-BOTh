@@ -461,14 +461,20 @@ def _find_channel(
     return None
 
 
+def _normalise(name: str) -> str:
+    """`📋・LOGS`, `• logs` and `logs-messages` collapse to comparable keys."""
+    return "".join(ch for ch in (name or "").lower() if ch.isalnum())
+
+
 def _text_channel(
     guild: discord.Guild, name: str, stored_id: int | None = None
 ) -> discord.TextChannel | None:
-    """Find a channel by saved id first, then by case-insensitive name.
+    """Find a managed channel by saved id, then by normalised name.
 
-    Id first means a renamed channel is still reused; the name fallback covers
-    a wiped database. Without both, a redeploy would create `top-2` and
-    `logs-messages-2` next to the originals.
+    Members rename their channels (`logs • messages`, `• top`, …), so the
+    lookup ignores emoji, bullets, spaces and dashes. When old duplicates
+exist, the oldest match wins: it is the channel the member renamed first,
+    and reusing it stops the setup from adding another copy.
     """
     if stored_id:
         try:
@@ -477,11 +483,48 @@ def _text_channel(
             channel = None
         if isinstance(channel, discord.TextChannel):
             return channel
-    wanted = name.lower()
-    for channel in guild.text_channels:
-        if channel.name.lower() == wanted:
-            return channel
+    wanted = _normalise(name)
+    if not wanted:
+        return None
+    matches = [
+        channel
+        for channel in guild.text_channels
+        if _normalise(channel.name) == wanted
+    ]
+    if not matches:
+        return None
+    return min(matches, key=lambda channel: channel.created_at)
+
+
+def _category(guild: discord.Guild, *names: str) -> discord.CategoryChannel | None:
+    """Find a category by normalised name, so renamed emoji categories match."""
+    wanted = {_normalise(name) for name in names if name}
+    for category in guild.categories:
+        if _normalise(category.name) in wanted:
+            return category
     return None
+
+
+def _ticket_panel_channel(
+    guild: discord.Guild, exclude: tuple[int, ...] = ()
+) -> discord.TextChannel | None:
+    """Where the ticket panel goes: #open-a-ticket, never a log/board channel."""
+    me = guild.me
+    fallback = None
+    for channel in guild.text_channels:
+        if channel.id in exclude or me is None:
+            continue
+        if not channel.permissions_for(me).send_messages:
+            continue
+        name = channel.name.lower()
+        if "ticket" not in name and "support" not in name:
+            continue
+        if any(hint in name for hint in ("log", "board", "transcript")):
+            continue
+        if any(hint in name for hint in ("open", "create", "new", "support", "help")):
+            return channel
+        fallback = fallback or channel
+    return fallback
 
 
 def _first_writable(guild: discord.Guild) -> discord.TextChannel | None:
@@ -1226,11 +1269,7 @@ class Akatsuki(commands.Cog):
             # Stale row: the saved panel channel was deleted. Rebuild below.
             print("[akatsuki] J2C setup points to a deleted channel — rebuilding")
 
-        category = (
-            discord.utils.get(guild.categories, name="🔊 VOICE")
-            or discord.utils.get(guild.categories, name="VOICE")
-            or discord.utils.get(guild.categories, name="J2C")
-        )
+        category = _category(guild, "🔊 VOICE", "VOICE", "J2C")
         if category is None:
             category = await guild.create_category("🔊 VOICE", reason=f"{BRAND_NAME} setup")
         if guild.me is not None:
@@ -1351,7 +1390,7 @@ class Akatsuki(commands.Cog):
             for _, _, role_name in group["options"]:
                 await self._ensure_role(guild, role_name, None)
 
-        category = discord.utils.get(guild.categories, name="🎭・ROLES")
+        category = _category(guild, "🎭・ROLES", "ROLES")
         if category is None:
             category = await guild.create_category(
                 "🎭・ROLES", reason=f"{BRAND_NAME} setup"
@@ -1573,10 +1612,10 @@ class Akatsuki(commands.Cog):
     async def _ticket_log_channel(
         self, guild: discord.Guild
     ) -> discord.TextChannel | None:
-        channel = discord.utils.get(guild.text_channels, name="ticket-logs")
+        channel = _text_channel(guild, "ticket-logs")
         if channel is not None:
             return channel
-        category = discord.utils.get(guild.categories, name="🔒 STAFF")
+        category = _category(guild, "🔒 STAFF", "STAFF")
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
             guild.me: discord.PermissionOverwrite(
@@ -1675,7 +1714,7 @@ class Akatsuki(commands.Cog):
             guild, "ticket-board", config["tickets_channel_id"]
         )
         if channel is None:
-            category = discord.utils.get(guild.categories, name="🔒 STAFF")
+            category = _category(guild, "🔒 STAFF", "STAFF")
             overwrites = {
                 guild.default_role: discord.PermissionOverwrite(view_channel=False),
                 guild.me: discord.PermissionOverwrite(
@@ -1721,7 +1760,7 @@ class Akatsuki(commands.Cog):
         existing = await cog._get_log_config(guild.id) or {}
         channels = dict(existing.get("log_channels") or {})
 
-        category = discord.utils.get(guild.categories, name="📋・LOGS")
+        category = _category(guild, "📋・LOGS", "LOGS")
         if category is None:
             category = await guild.create_category(
                 "📋・LOGS", reason=f"{BRAND_NAME} setup"
@@ -2021,8 +2060,8 @@ class Akatsuki(commands.Cog):
             summary = await self._run_setup(
                 ctx.guild,
                 channel,
-                ticket_channel=_find_channel(
-                    ctx.guild, ("ticket", "support"), exclude=(channel.id,)
+                ticket_channel=_ticket_panel_channel(
+                    ctx.guild, exclude=(channel.id,)
                 )
                 or channel,
                 welcome_channel=_welcome_channel(ctx.guild),
@@ -2088,8 +2127,7 @@ class Akatsuki(commands.Cog):
             print(f"[akatsuki] {guild.name}: setting up in #{channel.name}")
 
             ticket_channel = (
-                _find_channel(guild, ("ticket", "support"), exclude=(channel.id,))
-                or channel
+                _ticket_panel_channel(guild, exclude=(channel.id,)) or channel
             )
             try:
                 await self._run_setup(
